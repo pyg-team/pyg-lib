@@ -145,6 +145,10 @@ if (NOT MSVC)
   include_directories(${GKLIB_PATH})
   include_directories("${METIS_DIR}/include")
   add_subdirectory("${METIS_DIR}/libmetis")
+  if (CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    # Override GKlib's -march=native so the wheel works across Arm64 hosts.
+    target_compile_options(metis PRIVATE -march=armv8-a)
+  endif()
   target_link_libraries(${PROJECT_NAME} PRIVATE metis)
 endif()
 
