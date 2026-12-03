@@ -78,6 +78,13 @@ if(WITH_CUDA)
     # preprocessor.
     # https://learn.microsoft.com/en-us/cpp/build/reference/zc-preprocessor
     set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler=/Zc:__cplusplus -Xcompiler=/Zc:preprocessor")
+    if (CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.4)
+      # MSVC reports C3545 in CUTLASS 3.9's CuTe stride.hpp in conformance mode.
+      # Work around it for this source until we can use the upstream fix.
+      # https://github.com/NVIDIA/cutlass/pull/3198
+      set_property(SOURCE pyg_lib/csrc/ops/cuda/matmul_kernel.cu APPEND
+                   PROPERTY COMPILE_OPTIONS "-Xcompiler=/permissive")
+    endif()
   endif()
 
   if (NOT "$ENV{EXTERNAL_CUTLASS_INCLUDE_DIR}" STREQUAL "")
