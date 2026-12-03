@@ -26,7 +26,7 @@ After the preparation changes merge, fetch `origin/main` and create `release/X.Y
 
 ## Start the next development cycle
 
-When asked to handle post-release chores, start from current `main` and open a separate PR into `main`. Add a fresh `Unreleased` entry above the dated release entry, with all six empty subsections in this order.
+After the release branch is cut, start any requested post-release chores from current `main` and open a separate PR into `main`. Add a fresh `Unreleased` entry above the dated release entry, with all six empty subsections in this order.
 
 ```markdown
 ## [Unreleased]
@@ -44,4 +44,4 @@ When asked to handle post-release chores, start from current `main` and open a s
 ### Security
 ```
 
-Set the next development version in `setup.py`, `pyg_lib/__init__.py`, and `CMakeLists.txt`. Follow the version convention from the previous post-release PR. [0.10.0 development prep](https://github.com/pyg-team/pyg-lib/pull/722)
+For the next development version, update `__version__` in `setup.py` and `pyg_lib/__init__.py`, and `PYG_VERSION` in `CMakeLists.txt`. Recent post-release PRs advanced to the next minor version using plain `X.Y.0` in source. The nightly wheel workflows append `.devYYYYMMDD` during the build. Use the user's intended next version when specified. [After 0.7.0](https://github.com/pyg-team/pyg-lib/pull/677) · [After 0.8.0](https://github.com/pyg-team/pyg-lib/pull/705) · [After 0.9.0](https://github.com/pyg-team/pyg-lib/pull/722)
