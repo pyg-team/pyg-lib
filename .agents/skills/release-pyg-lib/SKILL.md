@@ -1,6 +1,6 @@
 ---
 name: release-pyg-lib
-description: Prepare or publish a pyg-lib release. Use for release readiness checks, finalizing the changelog, cutting a release branch from main, or publishing and verifying a pyg-lib release on GitHub and data.pyg.org.
+description: Prepare, publish, or follow up on a pyg-lib release. Use for release readiness checks, finalizing the changelog, cutting a release branch from main, publishing on GitHub and data.pyg.org, or starting the next development cycle.
 ---
 
 # Release pyg-lib
@@ -24,4 +24,24 @@ After the preparation changes merge, fetch `origin/main` and create `release/X.Y
 1. From the same release ref, dispatch [Upload Index](../../../.github/workflows/_upload_index.yml) with `release-type` set to `final`. The final wheel workflow requires this separate dispatch to expose the wheels in the public HTML indices. Verify the expected `torch-<version>+<variant>.html` pages list the new pyg-lib version for each matrix platform and check that supported patch aliases link to their base-version wheels.
 1. Use the tag format `X.Y.Z` and the exact release commit for the GitHub release. Write the notes from the finalized changelog and the release branch's README support matrix. Include the installation command for the new version and verify the GitHub release and tag after publication. If the user requests a draft, save it with the target commit and leave publication and tag creation for the publish step.
 
-When preparing the next development cycle, open a separate PR into `main` to restore `## [Unreleased]` above the released entry and set the next development version in the three version files. [0.10.0 development prep](https://github.com/pyg-team/pyg-lib/pull/722)
+## Start the next development cycle
+
+When asked to handle post-release chores, start from current `main` and open a separate PR into `main`. Add a fresh `Unreleased` entry above the dated release entry, with all six empty subsections in this order.
+
+```markdown
+## [Unreleased]
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+```
+
+Set the next development version in `setup.py`, `pyg_lib/__init__.py`, and `CMakeLists.txt`. Follow the version convention from the previous post-release PR. [0.10.0 development prep](https://github.com/pyg-team/pyg-lib/pull/722)
