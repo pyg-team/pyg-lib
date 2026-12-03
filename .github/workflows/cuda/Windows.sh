@@ -1,6 +1,10 @@
 #!/bin/bash
 
 case ${1} in
+  cu134)
+    CUDA_URL=https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers
+    CUDA_FILE=cuda_13.4.3_windows_x86_64.exe
+    ;;
   cu132)
     CUDA_SHORT=13.2
     CUDA_URL=https://developer.download.nvidia.com/compute/cuda/${CUDA_SHORT}.0/local_installers
@@ -70,7 +74,7 @@ esac
 curl -k -L "${CUDA_URL}/${CUDA_FILE}" --output "${CUDA_FILE}"
 echo ""
 echo "Installing from ${CUDA_FILE}..."
-if [ "${1}" = "cu132" ] || [ "${1}" = "cu130" ]; then
+if [[ "${1}" == cu13* ]]; then
   # CUDA 13.* uses different component naming; install all toolkit components
   PowerShell -Command "Start-Process -FilePath \"${CUDA_FILE}\" -ArgumentList \"-s\" -Wait -NoNewWindow"
 else

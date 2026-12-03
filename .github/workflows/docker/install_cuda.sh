@@ -18,7 +18,10 @@ case "$ARCH" in
 esac
 
 # See https://developer.nvidia.com/cuda-toolkit-archive
-if [ "$CUDA_VERSION" == "13.2" ]; then
+if [ "$CUDA_VERSION" == "13.4" ]; then
+    URL=https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers/cuda-repo-rhel8-13-4-local-13.4.3-1.${RPM_ARCH}.rpm
+    PACKAGE_NAME=cuda-toolkit-13-4
+elif [ "$CUDA_VERSION" == "13.2" ]; then
     URL=https://developer.download.nvidia.com/compute/cuda/13.2.0/local_installers/cuda-repo-rhel8-13-2-local-13.2.0_595.45.04-1.${RPM_ARCH}.rpm
     PACKAGE_NAME=cuda-toolkit-13-2
 elif [ "$CUDA_VERSION" == "13.0" ]; then

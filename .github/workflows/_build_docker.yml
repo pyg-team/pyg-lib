@@ -17,13 +17,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda-version: [cu130, cu132]
+        cuda-version: [cu130, cu132, cu134]
         arch: [x86_64, aarch64]
         include:
           - cuda-version: cu130
             cuda-number: "13.0"
           - cuda-version: cu132
             cuda-number: "13.2"
+          - cuda-version: cu134
+            cuda-number: "13.4"
           - arch: x86_64
             platform: linux/amd64
           - arch: aarch64
