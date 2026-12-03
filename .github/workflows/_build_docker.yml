@@ -3,6 +3,12 @@ name: Build Docker Image
 on:  # yamllint disable-line rule:truthy
   workflow_call:
   workflow_dispatch:
+    inputs:
+      cuda-version:
+        description: 'CUDA image tags to build'
+        type: choice
+        options: [all, cu130, cu132, cu134]
+        default: all
 
 defaults:
   run:
@@ -17,13 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda-version: [cu130, cu132]
+        cuda-version: ${{ fromJSON(inputs.cuda-version && inputs.cuda-version != 'all' && format('["{0}"]', inputs.cuda-version) || '["cu130","cu132","cu134"]') }}  # yamllint disable-line
         arch: [x86_64, aarch64]
         include:
-          - cuda-version: cu130
-            cuda-number: "13.0"
-          - cuda-version: cu132
-            cuda-number: "13.2"
           - arch: x86_64
             platform: linux/amd64
           - arch: aarch64
@@ -60,7 +62,7 @@ jobs:
           context: .github/workflows/docker
           platforms: ${{ matrix.platform }}
           build-args: |
-            CUDA_VERSION=${{ matrix.cuda-number }}
+            CUDA_VERSION=${{ fromJSON('{"cu130":"13.0","cu132":"13.2","cu134":"13.4"}')[matrix.cuda-version] }}
             ARCH=${{ matrix.arch }}
           tags: ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${{ matrix.arch }}:${{ matrix.cuda-version }}
           push: true

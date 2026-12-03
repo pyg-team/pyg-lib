@@ -1,6 +1,12 @@
 #!/bin/bash
 
 case ${1} in
+  cu134)
+    export FORCE_CUDA=1
+    export PATH=/c/Program\ Files/NVIDIA\ GPU\ Computing\ Toolkit/CUDA/v13.4/bin:${PATH}
+    # Match the SASS architectures shipped in the PyTorch 2.15 release wheels.
+    export TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;9.0;10.0;12.0"
+    ;;
   cu132)
     export FORCE_CUDA=1
     export PATH=/c/Program\ Files/NVIDIA\ GPU\ Computing\ Toolkit/CUDA/v13.2/bin:${PATH}

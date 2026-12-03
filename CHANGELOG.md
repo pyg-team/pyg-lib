@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added CUDA 13.4 wheels for PyTorch 2.15 on Linux and Windows ([#743](https://github.com/pyg-team/pyg-lib/pull/743))
 - Added PyTorch 2.15 support ([#738](https://github.com/pyg-team/pyg-lib/pull/738))
 
 ### Changed
