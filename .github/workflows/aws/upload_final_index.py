@@ -79,13 +79,6 @@ args = {
     'ACL': 'public-read',
 }
 
-index_html = html.format('\n'.join([href.format('whl/index.html', 'whl')]))
-
-with open('index.html', 'w') as f:
-    f.write(index_html)
-
-bucket.Object('index.html').upload_file('index.html', ExtraArgs=args)
-
 index_html = html.format(
     '\n'.join(
         [
