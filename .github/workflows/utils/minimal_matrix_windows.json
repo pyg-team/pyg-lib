@@ -4,7 +4,7 @@
     "cuda-version": ["cu134"]
   },
   {
-    "torch-version": "2.12.0",
+    "torch-version": "2.13.0",
     "cuda-version": ["cu130"]
   }
 ]

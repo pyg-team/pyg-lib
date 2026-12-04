@@ -24,7 +24,7 @@ pip install pyg-lib -f https://data.pyg.org/whl/torch-${TORCH}+${CUDA}.html
 
 where
 
-- `${TORCH}` should be replaced by either `2.12.0`, `2.13.0`, `2.14.0`, or `2.15.0`
+- `${TORCH}` should be replaced by either `2.13.0`, `2.14.0`, or `2.15.0`
 - `${CUDA}` should be replaced by either `cpu`, `cu130`, `cu132`, or `cu134`
 
 The following combinations are supported:
@@ -42,12 +42,6 @@ The following combinations are supported:
 | **macOS**    | ✅    |         |         |
 
 | PyTorch 2.13 | `cpu` | `cu130` | `cu132` |
-| ------------ | ----- | ------- | ------- |
-| **Linux**    | ✅    | ✅      | ✅      |
-| **Windows**  | ✅    | ✅      | ✅      |
-| **macOS**    | ✅    |         |         |
-
-| PyTorch 2.12 | `cpu` | `cu130` | `cu132` |
 | ------------ | ----- | ------- | ------- |
 | **Linux**    | ✅    | ✅      | ✅      |
 | **Windows**  | ✅    | ✅      | ✅      |
