@@ -23,6 +23,11 @@ else
   export CIBW_BEFORE_TEST="pip install pytest && pip install torch==${TORCH_VERSION} --index-url https://download.pytorch.org/whl/${CUDA_VERSION}"
 fi
 
+# PyTorch 2.13 only publishes CPython 3.15 wheels for Linux.
+if [[ "${TORCH_VERSION}" == "2.13.0" ]]; then
+  export CIBW_TEST_SKIP="${CIBW_TEST_SKIP:-} cp315-*"
+fi
+
 rm -rf Testing pyg_lib/libpyg.pyd build dist outputs  # for local testing
 python -m cibuildwheel --output-dir dist
 ls -ahl dist/

@@ -13,8 +13,9 @@
 
 We provide pre-built Python wheels for all major OS/PyTorch/CUDA
 combinations, see [here](https://data.pyg.org/whl). Each wheel uses CPython's
-stable ABI and supports CPython 3.11 through 3.14. CI checks every repaired
-wheel with `abi3audit --strict` and tests it on each supported CPython version.
+stable ABI and supports CPython 3.11 through 3.15. On macOS and Windows,
+CPython 3.15 requires PyTorch 2.14 or newer. CI checks every repaired wheel
+with `abi3audit --strict` and tests it on each supported CPython version.
 
 To install the wheels, simply run
 
@@ -49,7 +50,7 @@ The following combinations are supported:
 
 ### From nightly
 
-Nightly wheels are provided for Linux and support CPython 3.11 through 3.14:
+Nightly wheels are provided for Linux and support CPython 3.11 through 3.15:
 
 ```
 pip install pyg-lib -f https://data.pyg.org/whl/nightly/torch-${TORCH}+${CUDA}.html
