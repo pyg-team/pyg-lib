@@ -13,7 +13,11 @@ def natural_sort_key(value):
 
 bucket = boto3.resource('s3').Bucket(name='data.pyg.org')
 
-wheels = [obj.key for obj in bucket.objects.all() if obj.key[-3:] == 'whl']
+wheels = [
+    obj.key
+    for obj in bucket.objects.filter(Prefix='whl/torch-')
+    if obj.key.endswith('.whl')
+]
 
 # wheels_dict = { torch_version: wheel, ...], ... }
 wheels_dict = defaultdict(list)
