@@ -17,8 +17,9 @@ asking the user anything. Collect unavoidable judgment calls in an
 - Default to one release stage per request. Honor follow-ups that add another
   stage or ask to include related changes in the same PR; do not split branches
   or PRs against the user's instructions.
-- NEVER drop an old PyTorch version unless explicitly asked (that is Stage 5,
-  its own task).
+- Drop an old PyTorch version only when explicitly requested or when applying
+  the [post-release rotation](../release-pyg-lib/SKILL.md#start-the-next-development-cycle)
+  in Stage 5.
 - Commit, push, or open a PR only when authorized in the conversation. Reuse
   an existing task branch/PR when the user asks to update it.
 - Mirror the existing style of each file you touch (flags, quoting, comment
@@ -319,8 +320,10 @@ that change's changelog entry and platform/full-CI labels; do not add
 
 ## Stage 5: Drop an old PyTorch version
 
-Examples: PR #681, #628, #557. Keep roughly the 3 newest stable versions.
-Only do this when explicitly asked.
+Examples include PR #681, #628, and #557. Follow the four-version window in
+[release-pyg-lib](../release-pyg-lib/SKILL.md#start-the-next-development-cycle)
+for post-release rotation. For a standalone removal, follow the maintainer's
+requested version.
 
 1. Remove the version's entries from all three `full_matrix_*.json`.
 1. If the dropped version was the oldest entry in any `minimal_matrix_*.json`,
