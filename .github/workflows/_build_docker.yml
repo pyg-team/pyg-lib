@@ -35,6 +35,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Read manylinux version
+        run: echo "MANYLINUX_VERSION=$(cat .github/workflows/docker/manylinux-version)" >> "$GITHUB_ENV"
+
       - name: Free up disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
@@ -64,5 +67,6 @@ jobs:
           build-args: |
             CUDA_VERSION=${{ fromJSON('{"cu130":"13.0","cu132":"13.2","cu134":"13.4"}')[matrix.cuda-version] }}
             ARCH=${{ matrix.arch }}
-          tags: ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${{ matrix.arch }}:${{ matrix.cuda-version }}
+            MANYLINUX_VERSION=${{ env.MANYLINUX_VERSION }}
+          tags: ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${{ matrix.arch }}:${{ matrix.cuda-version }}-${{ env.MANYLINUX_VERSION }}
           push: true

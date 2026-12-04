@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added CPython 3.15 support using the existing stable ABI wheels
+
 ### Changed
 
 ### Deprecated

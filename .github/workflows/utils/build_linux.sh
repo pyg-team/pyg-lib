@@ -36,7 +36,8 @@ fi
 
 if [[ "${CUDA_VERSION}" == "cu"* ]]; then
   # Use CUDA-pre-installed image
-  export "CIBW_MANYLINUX_${ARCH^^}_IMAGE=ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${ARCH}:${CUDA_VERSION}"
+  MANYLINUX_VERSION=$(cat .github/workflows/docker/manylinux-version)
+  export "CIBW_MANYLINUX_${ARCH^^}_IMAGE=ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${ARCH}:${CUDA_VERSION}-${MANYLINUX_VERSION}"
 else
   export "CIBW_MANYLINUX_${ARCH^^}_IMAGE=quay.io/pypa/manylinux_2_28_${ARCH}"
 fi

@@ -1,11 +1,12 @@
 ARG ARCH=x86_64
-FROM quay.io/pypa/manylinux_2_28_${ARCH}:2026.05.02-2 AS builder
+ARG MANYLINUX_VERSION=latest
+FROM quay.io/pypa/manylinux_2_28_${ARCH}:${MANYLINUX_VERSION} AS builder
 ARG CUDA_VERSION
 COPY install_cuda.sh /tmp/
 RUN dnf --setopt=install_weak_deps=False install -y aria2
 RUN bash /tmp/install_cuda.sh ${CUDA_VERSION} ${ARCH}
 
-FROM quay.io/pypa/manylinux_2_28_${ARCH}:2026.05.02-2
+FROM quay.io/pypa/manylinux_2_28_${ARCH}:${MANYLINUX_VERSION}
 ARG CUDA_VERSION
 COPY --from=builder /usr/local/cuda-${CUDA_VERSION} /usr/local/cuda-${CUDA_VERSION}
 # The base image comes with gcc 14 (https://github.com/pypa/manylinux).
