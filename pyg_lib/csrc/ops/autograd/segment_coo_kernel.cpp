@@ -1,3 +1,4 @@
+#include "../scatter.h"
 #include "../segment_coo.h"
 
 #include <torch/autograd.h>
@@ -371,9 +372,8 @@ std::tuple<at::Tensor, at::Tensor> segment_max_coo_autograd(
 // Autograd Function for `pyg::gather_coo`.
 //
 // COO ops fix the gather axis at `dim = index.dim() - 1`. Forward saves
-// `index` and `src.size(dim)`; backward is exactly `segment_sum_coo` with
-// the saved `dim_size`, deposited into a freshly allocated `zeros(src_shape)`
-// buffer via the `out=` accumulate contract.
+// `index` and `src.size(dim)`; backward scatters into a zero gradient buffer.
+// Unlike segment reduction, gather also accepts unsorted indices.
 class GatherCOO : public torch::autograd::Function<GatherCOO> {
  public:
   static variable_list forward(torch::autograd::AutogradContext* ctx,
@@ -386,7 +386,7 @@ class GatherCOO : public torch::autograd::Function<GatherCOO> {
 
     // Backward needs `index` (where each output position pulled from), the
     // original `src.sizes()` (to allocate the right-shaped `grad_in`), and
-    // `src.size(dim)` (passed as `dim_size` to `segment_sum_coo`).
+    // `src.size(dim)` (passed as `dim_size` to `scatter_sum`).
     const int64_t dim = index.dim() - 1;
     ctx->save_for_backward({index});
     ctx->saved_data["src_shape"] = src.sizes();
@@ -408,11 +408,11 @@ class GatherCOO : public torch::autograd::Function<GatherCOO> {
     const int64_t src_size_dim = ctx->saved_data["src_size_dim"].toInt();
 
     // Allocate the gradient buffer at `src.shape` and use the `out=`
-    // accumulate contract of `segment_sum_coo` to deposit each `grad_out`
+    // accumulate contract of `scatter_sum` to deposit each `grad_out`
     // entry at its source position. This is the inverse of forward.
     auto grad_in = at::zeros(src_shape, grad_out.options());
-    segment_sum_coo(grad_out, index, /*out=*/grad_in,
-                    /*dim_size=*/src_size_dim);
+    scatter_sum(grad_out, index, index.dim() - 1, /*out=*/grad_in,
+                /*dim_size=*/src_size_dim);
 
     // 3 input slots: (src, index, out). Only `src` is a real differentiable
     // tensor; the rest get undefined-Tensor grads.

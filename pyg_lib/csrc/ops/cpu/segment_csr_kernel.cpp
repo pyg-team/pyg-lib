@@ -152,8 +152,7 @@ at::Tensor segment_sum_csr_kernel(
 // zero, then divide). If the caller supplies `out=`, we still overwrite —
 // the API surface accepts it for symmetry with sum.
 //
-// `AT_DISPATCH_FLOATING_TYPES_AND2` (not `_ALL_TYPES_AND2`) — mean returns a
-// floating result; integer dispatch would silently truncate the divide.
+// Integer means preserve the source dtype, matching the migrated kernels.
 at::Tensor segment_mean_csr_kernel(
     const at::Tensor& src,
     const at::Tensor& indptr,
@@ -206,7 +205,7 @@ at::Tensor segment_mean_csr_kernel(
   const int64_t N = out.size(dim) * leading;
   const int64_t K = out.numel() / N;
 
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_csr_cpu", [&] {
         using opmath_t = at::opmath_type<scalar_t>;
