@@ -327,9 +327,8 @@ at::Tensor segment_sum_csr_kernel(
 // before the divide, then we divide the **combined** value by the row length).
 // This is the same combined semantic as `segment_mean_coo`.
 //
-// Dispatch: `AT_DISPATCH_FLOATING_TYPES_AND2` for the floating mean path
-// (true division); integer types take the `floor` path. Same convention as
-// `segment_mean_coo`.
+// Floating means use true division; integer means preserve the source
+// dtype and truncate the division, matching the CPU CSR kernel.
 
 at::Tensor segment_mean_csr_kernel(
     const at::Tensor& src,
@@ -402,9 +401,8 @@ at::Tensor segment_mean_csr_kernel(
   const auto stream = at::cuda::getCurrentCUDAStream();
 
   // -------- Pass 1: sum into `out`. Reuses the `segment_sum_csr_*` kernels.
-  // Mean uses floating-point div, so dispatch on floating types (+ Half /
-  // BFloat16). Mirrors the `segment_mean_coo` dispatch.
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  // Dispatch on all source dtypes; the division below preserves the dtype.
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_csr_cuda", [&] {
         const auto* src_data = src_c.data_ptr<scalar_t>();
@@ -439,7 +437,10 @@ at::Tensor segment_mean_csr_kernel(
   for (int64_t i = dim + 1; i < out.dim(); ++i) {
     count = count.unsqueeze(-1);
   }
-  out.true_divide_(count);
+  if (out.is_floating_point())
+    out.true_divide_(count);
+  else
+    out.div_(count, "trunc");
 
   return out;
 }
