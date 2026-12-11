@@ -1213,6 +1213,84 @@ def edge_sample(
     return torch.ops.pyg.edge_sample(start, rowptr, count, factor)
 
 
+def spmm(
+    rowptr: Tensor,
+    col: Tensor,
+    value: Optional[Tensor],
+    mat: Tensor,
+    reduce: str = 'sum',
+    row: Optional[Tensor] = None,
+    colptr: Optional[Tensor] = None,
+    csr2csc: Optional[Tensor] = None,
+) -> Tensor:
+    r"""Performs a sparse-dense matrix multiplication between the sparse CSR
+    matrix :math:`\mathbf{A}` given by :obj:`(rowptr, col, value)` of shape
+    :obj:`[M, N]` and the (batched) dense matrix :obj:`mat` of shape
+    :obj:`[*, N, K]`, where neighbor contributions are aggregated via
+    :obj:`reduce`.
+
+    Args:
+        rowptr: The CSR row pointer of shape :obj:`[M + 1]`.
+        col: The column indices of non-zero entries of shape :obj:`[E]`.
+        value: The (optional) non-zero values of shape :obj:`[E]`. If set to
+            :obj:`None`, will use a value of one for all non-zero entries.
+        mat: The dense matrix of shape :obj:`[*, N, K]`.
+        reduce: The reduce operation (:obj:`"sum"`, :obj:`"mean"`,
+            :obj:`"min"` or :obj:`"max"`).
+        row: The (optional) row indices of non-zero entries of shape
+            :obj:`[E]`. Only required for computing gradients and computed
+            on-the-fly if not given.
+        colptr: The (optional) CSC column pointer of shape :obj:`[N + 1]`.
+            Only required for computing gradients and computed on-the-fly if
+            not given.
+        csr2csc: The (optional) permutation from CSR to CSC order of shape
+            :obj:`[E]`. Only required for computing gradients and computed
+            on-the-fly if not given.
+
+    Returns:
+        The output of shape :obj:`[*, M, K]`. Rows without any non-zero entry
+        are set to zero.
+    """
+    return torch.ops.pyg.spmm(
+        rowptr,
+        col,
+        value,
+        mat,
+        reduce,
+        row,
+        colptr,
+        csr2csc,
+    )[0]
+
+
+def non_diag_mask(
+    row: Tensor,
+    col: Tensor,
+    num_rows: int,
+    num_cols: int,
+    k: int = 0,
+) -> Tensor:
+    r"""Given the row-sorted non-zero indices :obj:`(row, col)` of a sparse
+    matrix of shape :obj:`[num_rows, num_cols]` without any entries on the
+    :obj:`k`-th diagonal, computes a boolean mask that indicates which
+    positions hold the original non-zero entries after inserting the
+    :obj:`k`-th diagonal (in row-major order).
+
+    Args:
+        row: The row indices of non-zero entries of shape :obj:`[E]`.
+        col: The column indices of non-zero entries of shape :obj:`[E]`.
+        num_rows: The number of rows of the sparse matrix.
+        num_cols: The number of columns of the sparse matrix.
+        k: The diagonal offset (positive for diagonals above the main
+            diagonal, negative for diagonals below it).
+
+    Returns:
+        A boolean mask of shape :obj:`[E + num_diag]`, where :obj:`num_diag`
+        denotes the number of elements on the :obj:`k`-th diagonal.
+    """
+    return torch.ops.pyg.non_diag_mask(row, col, num_rows, num_cols, k)
+
+
 __all__ = [
     'grouped_matmul',
     'segment_matmul',
@@ -1256,4 +1334,6 @@ __all__ = [
     'nearest',
     'graclus_cluster',
     'edge_sample',
+    'spmm',
+    'non_diag_mask',
 ]

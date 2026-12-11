@@ -254,9 +254,117 @@ def random_walk(
     return torch.ops.pyg.random_walk(rowptr, col, seed, walk_length, p, q)
 
 
+def sample_adj(
+    rowptr: Tensor,
+    col: Tensor,
+    idx: Tensor,
+    num_neighbors: int,
+    replace: bool = False,
+) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
+    r"""Samples (at most) :obj:`num_neighbors` neighbors for each node in
+    :obj:`idx` from the graph given by :obj:`(rowptr, col)`.
+
+    Args:
+        rowptr: Compressed source node indices.
+        col: Target node indices.
+        idx: The node indices to sample neighbors for.
+        num_neighbors: The number of neighbors to sample for each node.
+            If set to :obj:`-1`, all neighbors will be included.
+        replace: If set to :obj:`True`, will sample with replacement.
+
+    Returns:
+        The sampled adjacency matrix :obj:`(rowptr, col)` in local indices
+        (with :obj:`idx.numel()` rows), the global node indices :obj:`n_id` of
+        the sampled nodes (starting with :obj:`idx`), and the edge indices
+        :obj:`e_id` of the sampled edges.
+    """
+    return torch.ops.pyg.sample_adj(rowptr, col, idx, num_neighbors, replace)
+
+
+def ego_k_hop_sample_adj(
+    rowptr: Tensor,
+    col: Tensor,
+    idx: Tensor,
+    depth: int,
+    num_neighbors: int,
+    replace: bool = False,
+) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    r"""Samples a :obj:`depth`-hop ego-network around each node in
+    :obj:`idx` from the graph given by :obj:`(rowptr, col)`, as described in
+    the `"Decoupling the Depth and Scope of Graph Neural Networks"
+    <https://arxiv.org/abs/2201.07858>`_ paper.
+    Each ego-network is given by the subgraph induced by its sampled nodes.
+
+    Args:
+        rowptr: Compressed source node indices.
+        col: Target node indices.
+        idx: The root node indices of ego-networks.
+        depth: The number of hops to sample.
+        num_neighbors: The number of neighbors to sample for each node in
+            each hop. If set to :obj:`-1`, all neighbors will be included.
+        replace: If set to :obj:`True`, will sample with replacement.
+
+    Returns:
+        The block-diagonal adjacency matrix :obj:`(rowptr, col)` of all
+        ego-networks in local indices, the global node indices :obj:`n_id`,
+        the edge indices :obj:`e_id`, the node pointer :obj:`ptr` of each
+        ego-network, and the (local) index :obj:`root_n_id` of each root node.
+    """
+    return torch.ops.pyg.ego_k_hop_sample_adj(
+        rowptr,
+        col,
+        idx,
+        depth,
+        num_neighbors,
+        replace,
+    )
+
+
+def hgt_sample(
+    colptr_dict: Dict[RelType, Tensor],
+    row_dict: Dict[RelType, Tensor],
+    input_node_dict: Dict[NodeType, Tensor],
+    num_samples_dict: Dict[NodeType, List[int]],
+    num_hops: int,
+) -> Tuple[
+    Dict[NodeType, Tensor],
+    Dict[RelType, Tensor],
+    Dict[RelType, Tensor],
+    Dict[RelType, Tensor],
+]:
+    r"""Performs heterogeneous mini-batch sampling as described in the
+    `"Heterogeneous Graph Transformer" <https://arxiv.org/abs/2003.01332>`_
+    paper.
+
+    Args:
+        colptr_dict: Compressed target node indices for each relation type
+            (in the form :obj:`"src__rel__dst"`).
+        row_dict: Source node indices for each relation type.
+        input_node_dict: The input node indices for each node type.
+        num_samples_dict: The number of nodes to sample in each hop for each
+            node type.
+        num_hops: The number of hops to sample.
+
+    Returns:
+        The sampled node indices for each node type, and the (local) source
+        node indices, (local) target node indices and edge indices of sampled
+        edges for each relation type.
+    """
+    return torch.ops.pyg.hgt_sample(
+        colptr_dict,
+        row_dict,
+        input_node_dict,
+        num_samples_dict,
+        num_hops,
+    )
+
+
 __all__ = [
     'neighbor_sample',
     'hetero_neighbor_sample',
     'subgraph',
     'random_walk',
+    'sample_adj',
+    'ego_k_hop_sample_adj',
+    'hgt_sample',
 ]
