@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Migrated the remaining kernels of `rusty1s/pytorch_sparse` to `pyg-lib` (`ops.spmm`, `ops.non_diag_mask`, `sampler.sample_adj`, `sampler.ego_k_hop_sample_adj`, `sampler.hgt_sample`)
 - Added CPython 3.15 support using the existing stable ABI wheels
 - Added support for integer means in CSR and COO segment reductions
 
