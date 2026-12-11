@@ -128,6 +128,8 @@ at::Tensor segment_sum_coo_kernel(const at::Tensor& src,
                     const bool last = (e == E - 1);
                     const int64_t next_idx =
                         last ? cur_idx : index_data[idx_off + e + 1];
+                    TORCH_CHECK(next_idx >= cur_idx,
+                                "'index' needs to be sorted");
                     if (last || next_idx != cur_idx) {
                       out_data[out_off + cur_idx] = static_cast<scalar_t>(acc);
                       if (!last) {
@@ -149,6 +151,8 @@ at::Tensor segment_sum_coo_kernel(const at::Tensor& src,
                     const bool last = (e == E - 1);
                     const int64_t next_idx =
                         last ? cur_idx : index_data[idx_off + e + 1];
+                    TORCH_CHECK(next_idx >= cur_idx,
+                                "'index' needs to be sorted");
                     if (last || next_idx != cur_idx) {
                       for (int64_t k = 0; k < K; ++k)
                         out_data[out_off + cur_idx * K + k] =
@@ -246,7 +250,7 @@ at::Tensor segment_mean_coo_kernel(
   count_sizes[dim] = N;
   auto count = at::zeros(count_sizes, src_c.options());
 
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_coo_cpu", [&] {
         using opmath_t = at::opmath_type<scalar_t>;
@@ -276,6 +280,8 @@ at::Tensor segment_mean_coo_kernel(
                     const bool last = (e == E - 1);
                     const int64_t next_idx =
                         last ? cur_idx : index_data[idx_off + e + 1];
+                    TORCH_CHECK(next_idx >= cur_idx,
+                                "'index' needs to be sorted");
                     if (last || next_idx != cur_idx) {
                       out_data[out_off + cur_idx] = static_cast<scalar_t>(acc);
                       count_data[cnt_off + cur_idx] =
@@ -296,6 +302,8 @@ at::Tensor segment_mean_coo_kernel(
                     const bool last = (e == E - 1);
                     const int64_t next_idx =
                         last ? cur_idx : index_data[idx_off + e + 1];
+                    TORCH_CHECK(next_idx >= cur_idx,
+                                "'index' needs to be sorted");
                     if (last || next_idx != cur_idx) {
                       for (int64_t k = 0; k < K; ++k)
                         out_data[out_off + cur_idx * K + k] =
@@ -325,7 +333,10 @@ at::Tensor segment_mean_coo_kernel(
   auto count_b = count;
   for (int64_t i = 0; i < src_c.dim() - index_b.dim(); ++i)
     count_b = count_b.unsqueeze(-1);
-  out.div_(count_b);
+  if (out.is_floating_point())
+    out.div_(count_b);
+  else
+    out.div_(count_b, "floor");
 
   return out;
 }
@@ -456,6 +467,8 @@ std::tuple<at::Tensor, at::Tensor> segment_min_coo_kernel(
                 // when the new value is strictly smaller (first-match).
                 for (int64_t e = 0; e < E; ++e) {
                   const int64_t idx = index_data[idx_off + e];
+                  TORCH_CHECK(e == 0 || idx >= index_data[idx_off + e - 1],
+                              "'index' needs to be sorted");
                   if (K == 1) {
                     const scalar_t v = src_data[src_off + e];
                     auto* out_slot = out_data + out_off + idx;
@@ -616,6 +629,8 @@ std::tuple<at::Tensor, at::Tensor> segment_max_coo_kernel(
                 // when the new value is strictly greater (first-match).
                 for (int64_t e = 0; e < E; ++e) {
                   const int64_t idx = index_data[idx_off + e];
+                  TORCH_CHECK(e == 0 || idx >= index_data[idx_off + e - 1],
+                              "'index' needs to be sorted");
                   if (K == 1) {
                     const scalar_t v = src_data[src_off + e];
                     auto* out_slot = out_data + out_off + idx;

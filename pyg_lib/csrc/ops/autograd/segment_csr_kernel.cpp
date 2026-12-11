@@ -51,14 +51,9 @@ class SegmentSumCSR : public torch::autograd::Function<SegmentSumCSR> {
 
     // `grad_src[..., i, ...] = grad_out[..., r, ...]` where `r` is the row
     // such that `i ∈ [indptr[r], indptr[r+1])` — exactly `gather_csr`.
-    // We allocate a `grad_in` buffer the size of `src` and let `gather_csr`
-    // fill it via the `out=` overwrite contract. Positions in `grad_in` that
-    // are not covered by any `[indptr[r], indptr[r+1])` range (e.g. when
-    // `src` has trailing entries past `indptr[-1]`) remain uninitialized;
-    // upstream `segment_csr.cpp:75-76` uses `torch::empty` here for the same
-    // reason — those positions never received any contribution in forward,
-    // so their gradient is undefined.
-    auto grad_in = at::empty(src_shape, grad_out.options());
+    // Uncovered source positions did not contribute to the output and
+    // therefore receive a zero gradient.
+    auto grad_in = at::zeros(src_shape, grad_out.options());
     gather_csr(grad_out, indptr, grad_in);
 
     // 3 input slots: (src, indptr, out). Only `src` is a real differentiable
@@ -116,7 +111,7 @@ class SegmentMeanCSR : public torch::autograd::Function<SegmentMeanCSR> {
     const auto indptr = saved[0];
     auto src_shape = ctx->saved_data["src_shape"].toIntList().vec();
 
-    auto grad_in = at::empty(src_shape, grad_out.options());
+    auto grad_in = at::zeros(src_shape, grad_out.options());
 
     // Match upstream `segment_csr.cpp:100-109`: skip gather/divide when the
     // gradient buffer is empty (e.g. `src` was empty); the empty tensor
@@ -138,10 +133,17 @@ class SegmentMeanCSR : public torch::autograd::Function<SegmentMeanCSR> {
       // `gather_csr` lifts the per-row count to per-source positions along
       // the CSR axis. Unsqueeze the result over trailing K dims of
       // `grad_out` past `indptr.dim()` so the divide broadcasts correctly.
-      count = gather_csr(count, indptr, std::nullopt);
+      const auto dim = indptr.dim() - 1;
+      auto count_sizes = src_shape;
+      count_sizes.resize(indptr.dim());
+      count_sizes[dim] = count.size(-1);
+      count = count.expand(count_sizes);
+      count_sizes[dim] = src_shape[dim];
+      auto count_per_src = at::ones(count_sizes, grad_out.options());
+      gather_csr(count, indptr, count_per_src);
       for (int64_t i = 0; i < grad_out.dim() - indptr.dim(); ++i)
-        count = count.unsqueeze(-1);
-      grad_in.true_divide_(count);
+        count_per_src = count_per_src.unsqueeze(-1);
+      grad_in.true_divide_(count_per_src.clamp_min_(1));
     }
 
     // 3 input slots: (src, indptr, out). Only `src` is a real differentiable

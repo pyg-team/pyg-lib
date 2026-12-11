@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added CPython 3.15 support using the existing stable ABI wheels
+- Added support for integer means in CSR and COO segment reductions
 
 ### Changed
 
@@ -20,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dropped support for PyTorch 2.12
 
 ### Fixed
+
+- Fixed segment gradients for source positions outside CSR pointer ranges and retained gather gradients for unsorted COO indices
 
 ### Security
 
