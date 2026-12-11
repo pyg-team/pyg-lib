@@ -1263,6 +1263,34 @@ def spmm(
     )[0]
 
 
+def non_diag_mask(
+    row: Tensor,
+    col: Tensor,
+    num_rows: int,
+    num_cols: int,
+    k: int = 0,
+) -> Tensor:
+    r"""Given the row-sorted non-zero indices :obj:`(row, col)` of a sparse
+    matrix of shape :obj:`[num_rows, num_cols]` without any entries on the
+    :obj:`k`-th diagonal, computes a boolean mask that indicates which
+    positions hold the original non-zero entries after inserting the
+    :obj:`k`-th diagonal (in row-major order).
+
+    Args:
+        row: The row indices of non-zero entries of shape :obj:`[E]`.
+        col: The column indices of non-zero entries of shape :obj:`[E]`.
+        num_rows: The number of rows of the sparse matrix.
+        num_cols: The number of columns of the sparse matrix.
+        k: The diagonal offset (positive for diagonals above the main
+            diagonal, negative for diagonals below it).
+
+    Returns:
+        A boolean mask of shape :obj:`[E + num_diag]`, where :obj:`num_diag`
+        denotes the number of elements on the :obj:`k`-th diagonal.
+    """
+    return torch.ops.pyg.non_diag_mask(row, col, num_rows, num_cols, k)
+
+
 __all__ = [
     'grouped_matmul',
     'segment_matmul',
@@ -1307,4 +1335,5 @@ __all__ = [
     'graclus_cluster',
     'edge_sample',
     'spmm',
+    'non_diag_mask',
 ]
