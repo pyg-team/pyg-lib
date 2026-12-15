@@ -67,6 +67,8 @@ class SpMM : public torch::autograd::Function<SpMM> {
     const bool mat_requires_grad =
         torch::autograd::any_variable_requires_grad({mat});
 
+    const auto dtype = mat.scalar_type();
+    const auto acc_dtype = at::toOpMathType(dtype);
     at::Tensor grad_value, grad_mat;
 
     if (reduce == ReductionType::SUM || reduce == ReductionType::MEAN) {
@@ -90,19 +92,21 @@ class SpMM : public torch::autograd::Function<SpMM> {
 
         const auto row_t = row.index_select(0, csr2csc);
         std::optional<at::Tensor> value_t;
+        auto grad = grad_out;
         if (reduce == ReductionType::SUM) {
           if (has_value)
             value_t = value.index_select(0, csr2csc);
         } else {
-          auto count = rowptr.diff()
-                           .index_select(0, row_t)
-                           .to(mat.scalar_type())
-                           .clamp_min_(1);
+          // High-degree rows can have a count larger than the FP16 range.
+          grad = grad.to(acc_dtype);
+          auto count =
+              rowptr.diff().index_select(0, row_t).to(acc_dtype).clamp_min_(1);
           value_t = has_value ? value.index_select(0, csr2csc) / count
                               : count.reciprocal_();
         }
-        grad_mat = std::get<0>(spmm(colptr, row_t, value_t, grad_out, "sum",
-                                    std::nullopt, std::nullopt, std::nullopt));
+        grad_mat = std::get<0>(spmm(colptr, row_t, value_t, grad, "sum",
+                                    std::nullopt, std::nullopt, std::nullopt))
+                       .to(dtype);
       }
     } else if (col.numel() == 0) {  // MIN / MAX without any non-zeros.
       if (value_requires_grad)
@@ -114,20 +118,24 @@ class SpMM : public torch::autograd::Function<SpMM> {
       const auto arg = arg_out.masked_fill(invalid_arg_mask, 0);
       const auto ind = col.index_select(0, arg.flatten()).view_as(arg);
 
+      const auto grad = grad_out.to(acc_dtype);
       if (value_requires_grad) {
-        auto out = mat.gather(-2, ind).mul_(grad_out);
+        auto out = mat.gather(-2, ind).to(acc_dtype).mul_(grad);
         out.masked_fill_(invalid_arg_mask, 0);
-        grad_value =
-            at::zeros_like(value).scatter_add_(0, arg.flatten(), out.flatten());
+        grad_value = at::zeros_like(value, value.options().dtype(acc_dtype))
+                         .scatter_add_(0, arg.flatten(), out.flatten())
+                         .to(dtype);
       }
 
       if (mat_requires_grad) {
-        auto val = has_value ? value.index_select(0, arg.flatten())
-                                   .view_as(arg)
-                                   .mul(grad_out)
-                             : grad_out.clone();
+        auto val =
+            has_value
+                ? value.index_select(0, arg.flatten()).view_as(arg).mul(grad)
+                : grad.clone();
         val.masked_fill_(invalid_arg_mask, 0);
-        grad_mat = at::zeros_like(mat).scatter_add_(-2, ind, val);
+        grad_mat = at::zeros_like(mat, mat.options().dtype(acc_dtype))
+                       .scatter_add_(-2, ind, val)
+                       .to(dtype);
       }
     }
 

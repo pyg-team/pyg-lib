@@ -55,6 +55,8 @@ at::Tensor non_diag_mask_kernel_cuda(const at::Tensor& row,
                                      int64_t k) {
   TORCH_CHECK(row.dim() == 1 && col.dim() == 1 && row.numel() == col.numel(),
               "'row' and 'col' need to be one-dimensional of the same size");
+  TORCH_CHECK(row.device() == col.device(),
+              "'row' and 'col' must be on the same device");
   const c10::cuda::CUDAGuard device_guard(row.device());
 
   const auto row_c = row.contiguous();

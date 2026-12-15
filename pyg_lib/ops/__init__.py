@@ -1272,11 +1272,11 @@ def non_diag_mask(
     num_cols: int,
     k: int = 0,
 ) -> Tensor:
-    r"""Given the row-sorted non-zero indices :obj:`(row, col)` of a sparse
-    matrix of shape :obj:`[num_rows, num_cols]` without any entries on the
-    :obj:`k`-th diagonal, computes a boolean mask that indicates which
-    positions hold the original non-zero entries after inserting the
-    :obj:`k`-th diagonal (in row-major order).
+    r"""Marks the original non-zero entries after inserting a diagonal.
+
+    The input coordinates :obj:`(row, col)` must be sorted by row, then by
+    column, and must exclude the :obj:`k`-th diagonal. The output mask follows
+    the row-major order of the resulting sparse matrix.
 
     Args:
         row: The row indices of non-zero entries of shape :obj:`[E]`.

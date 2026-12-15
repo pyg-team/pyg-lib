@@ -1,9 +1,11 @@
 #pragma once
 
 #include <ATen/ATen.h>
+#include <ATen/OpMathType.h>
 #include "pyg_lib/csrc/macros.h"
 
 #include <tuple>
+#include <type_traits>
 
 namespace pyg {
 namespace ops {
@@ -35,5 +37,22 @@ PYG_API at::Tensor spmm_value_backward(const at::Tensor& row,
                                        const at::Tensor& grad,
                                        c10::string_view reduce);
 
+namespace detail {
+
+// A row length and an intermediate sum need not fit in the output dtype.
+template <typename T>
+using spmm_acc_t =
+    std::conditional_t<std::is_integral_v<T>, int64_t, at::opmath_type<T>>;
+
+void check_spmm_inputs(const at::Tensor& rowptr,
+                       const at::Tensor& col,
+                       const std::optional<at::Tensor>& value,
+                       const at::Tensor& mat,
+                       const std::optional<at::Tensor>& row,
+                       const std::optional<at::Tensor>& colptr,
+                       const std::optional<at::Tensor>& csr2csc,
+                       const at::Tensor& grad = {});
+
+}  // namespace detail
 }  // namespace ops
 }  // namespace pyg

@@ -49,3 +49,11 @@ def test_non_diag_mask_empty(device):
     # Out-of-range diagonals do not contain any elements:
     mask = pyg_lib.ops.non_diag_mask(row, col, 3, 4, k=10)
     assert mask.numel() == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='Requires CUDA')
+def test_non_diag_mask_device_mismatch():
+    row = torch.tensor([0], device='cuda')
+    col = torch.tensor([1])
+    with pytest.raises(RuntimeError, match='same device'):
+        pyg_lib.ops.non_diag_mask(row, col, 2, 2)

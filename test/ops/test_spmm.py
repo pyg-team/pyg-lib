@@ -6,7 +6,7 @@ from torch import Tensor
 from torch.autograd import gradcheck
 
 import pyg_lib
-from pyg_lib.testing import withCUDA
+from pyg_lib.testing import onlyCUDA, withCUDA
 
 REDUCTIONS = ['sum', 'mean', 'min', 'max']
 
@@ -165,3 +165,103 @@ def test_spmm_invalid_inputs():
         pyg_lib.ops.spmm(rowptr, col, None, mat, 'mul')
     with pytest.raises(RuntimeError, match='same data type'):
         pyg_lib.ops.spmm(rowptr, col, torch.ones(2, dtype=torch.double), mat)
+
+
+@withCUDA
+@pytest.mark.parametrize('dtype', [torch.uint8, torch.int8, torch.int16])
+def test_spmm_integer_mean(dtype, device):
+    rowptr = torch.tensor([0, 256], device=device)
+    col = torch.arange(256, device=device)
+    mat = torch.full((256, 1), 100, dtype=dtype, device=device)
+    value = torch.ones(256, dtype=dtype, device=device)
+    out = pyg_lib.ops.spmm(rowptr, col, value, mat, 'mean')
+    assert out.dtype == dtype
+    assert out.item() == 100
+
+
+@withCUDA
+@pytest.mark.parametrize(
+    'dtype,degree',
+    [(torch.bfloat16, 512), (torch.half, 65536)],
+)
+def test_spmm_high_degree_mean(dtype, degree, device):
+    rowptr = torch.tensor([0, degree], device=device)
+    col = torch.arange(degree, device=device)
+    mat = torch.ones(degree, 1, dtype=dtype, device=device, requires_grad=True)
+    value = torch.ones(degree, dtype=dtype, device=device, requires_grad=True)
+    out = pyg_lib.ops.spmm(rowptr, col, value, mat, 'mean')
+    assert out.item() == 1
+    out.sum().backward()
+    assert torch.equal(mat.grad, torch.full_like(mat, 1 / degree))
+    assert torch.equal(value.grad, torch.full_like(value, 1 / degree))
+
+
+@withCUDA
+@pytest.mark.parametrize('reduce', REDUCTIONS)
+def test_spmm_low_precision_value_grad(reduce, device):
+    rowptr = torch.tensor([0, 1], device=device)
+    col = torch.tensor([0], device=device)
+    mat = torch.ones(1, 16384, dtype=torch.bfloat16, device=device)
+    value = mat.new_ones((1,), requires_grad=True)
+    pyg_lib.ops.spmm(rowptr, col, value, mat, reduce).sum().backward()
+    assert value.grad.item() == mat.numel()
+
+
+@withCUDA
+@pytest.mark.parametrize('reduce,sign', [('min', 1), ('max', -1)])
+def test_spmm_extreme_values(reduce, sign, device):
+    rowptr = torch.tensor([0, 1, 1], device=device)
+    col = torch.tensor([0], device=device)
+    limit = torch.finfo(torch.float32).max
+    mat = torch.tensor(
+        [[sign * limit, sign * float('inf')]],
+        dtype=torch.float32,
+        device=device,
+        requires_grad=True,
+    )
+    out, arg = torch.ops.pyg.spmm(rowptr, col, None, mat, reduce)
+    assert torch.equal(out[0], mat[0])
+    assert arg.tolist() == [[0, 0], [1, 1]]
+    out.sum().backward()
+    assert torch.equal(mat.grad, torch.ones_like(mat))
+
+
+@withCUDA
+@pytest.mark.parametrize('name', ['row', 'colptr', 'csr2csc'])
+def test_spmm_invalid_cache(name, device):
+    rowptr = torch.tensor([0, 1], device=device)
+    col = torch.tensor([0], device=device)
+    mat = torch.ones(1, 1, device=device)
+    for bad in [col.new_empty((3,)), col.float()]:
+        with pytest.raises(RuntimeError, match=name):
+            pyg_lib.ops.spmm(rowptr, col, None, mat, **{name: bad})
+
+
+def test_spmm_invalid_indices():
+    mat = torch.ones(1, 1)
+    col = torch.tensor([0])
+    with pytest.raises(RuntimeError, match='rowptr'):
+        pyg_lib.ops.spmm(torch.tensor([0, 2]), col, None, mat)
+    with pytest.raises(RuntimeError, match='col'):
+        pyg_lib.ops.spmm(torch.tensor([0, 1]), col + 1, None, mat)
+    with pytest.raises(RuntimeError, match='row'):
+        torch.ops.pyg.spmm_value_backward(
+            col + 1,
+            torch.tensor([0, 1]),
+            col,
+            mat,
+            mat,
+        )
+
+
+@onlyCUDA
+def test_spmm_mixed_devices():
+    rowptr = torch.tensor([0, 1], device='cuda')
+    col = torch.tensor([0], device='cuda')
+    mat = torch.ones(1, 1, device='cuda')
+    with pytest.raises(RuntimeError, match='same device'):
+        pyg_lib.ops.spmm(rowptr.cpu(), col, None, mat)
+    with pytest.raises(RuntimeError, match='same device'):
+        pyg_lib.ops.spmm(rowptr, col, torch.ones(1), mat)
+    with pytest.raises(RuntimeError, match='same device'):
+        pyg_lib.ops.spmm(rowptr, col, None, mat, row=col.cpu())

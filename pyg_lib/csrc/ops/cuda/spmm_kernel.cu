@@ -1,5 +1,7 @@
 // Ported from `rusty1s/pytorch_sparse` (MIT License).
 
+#include "../spmm.h"
+
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -47,9 +49,6 @@ __global__ void spmm_kernel(const int64_t* rowptr_data,
   // Compute the column index of `mat` in which the thread is operating.
   int mat_col_idx = lane_idx + (blockIdx.y << 5);
 
-  // Compute the output index (row-major order).
-  int out_idx = row * K + mat_col_idx;
-
   // Helper arrays for warp communication.
   int mat_row, mat_rows[32];
   scalar_t val, vals[HAS_VALUE ? 32 : 1];
@@ -58,18 +57,25 @@ __global__ void spmm_kernel(const int64_t* rowptr_data,
   int leftover = K - (blockIdx.y << 5);
 
   if (batch_idx < B) {
-    int row_start = __ldg(rowptr_data + (row % M));
-    int row_end = __ldg(rowptr_data + (row % M) + 1);
-    int col_idx = row_start + lane_idx;
+    using opmath_t = detail::spmm_acc_t<scalar_t>;
+    const int m = row % M;
+    const int64_t row_start = __ldg(rowptr_data + m);
+    const int64_t row_end = __ldg(rowptr_data + m + 1);
+    CUDA_KERNEL_ASSERT(row_start >= 0 && row_start <= row_end && row_end <= E);
+    CUDA_KERNEL_ASSERT((m > 0 || row_start == 0) &&
+                       (m < M - 1 || row_end == E));
+    int64_t col_idx = row_start + lane_idx;
 
-    scalar_t result = CUDAReducer<scalar_t, REDUCE>::init();
+    opmath_t result = CUDAReducer<opmath_t, REDUCE>::init();
     int64_t arg = E;
 
     // Iterate over all `col` indices in parallel within a warp.
-    for (int c = row_start; c < row_end; c += 32) {
+    for (int64_t c = row_start; c < row_end; c += 32) {
       if (col_idx < row_end) {
         // Coalesced memory access into `col` and `val`.
-        mat_row = __ldg(col_data + col_idx) * K;
+        const auto column = __ldg(col_data + col_idx);
+        CUDA_KERNEL_ASSERT(column >= 0 && column < N);
+        mat_row = column * K;
         if (HAS_VALUE)
           val = value_data[col_idx];
       } else {
@@ -91,19 +97,29 @@ __global__ void spmm_kernel(const int64_t* rowptr_data,
       for (int i = 0; i < 32; i++) {
         if (lane_idx < leftover && mat_rows[i] != -1) {
           // Coalesced memory access into `mat`.
-          val = mat_data[batch_idx * N * K + mat_rows[i] + mat_col_idx];
+          auto msg = static_cast<opmath_t>(
+              mat_data[batch_idx * N * K + mat_rows[i] + mat_col_idx]);
           if (HAS_VALUE)
-            val = vals[i] * val;
-          CUDAReducer<scalar_t, REDUCE>::update(&result, val, &arg, c + i);
+            msg *= static_cast<opmath_t>(vals[i]);
+          if ((REDUCE == ReductionType::MIN || REDUCE == ReductionType::MAX) &&
+              (c + i == row_start || msg != msg)) {
+            result = msg;
+            arg = c + i;
+          } else {
+            CUDAReducer<opmath_t, REDUCE>::update(&result, msg, &arg, c + i);
+          }
         }
       }
     }
 
     if (lane_idx < leftover) {
       // Coalesced write into `out`.
-      CUDAReducer<scalar_t, REDUCE>::write(out_data + out_idx, result,
-                                           arg_out_data + out_idx, arg,
+      const int out_idx = row * K + mat_col_idx;
+      CUDAReducer<opmath_t, REDUCE>::write(&result, result, &arg, arg,
                                            row_end - row_start);
+      out_data[out_idx] = static_cast<scalar_t>(result);
+      if (arg_out_data != nullptr)
+        arg_out_data[out_idx] = arg;
     }
   }
 }
@@ -114,24 +130,15 @@ std::tuple<at::Tensor, at::Tensor> spmm_kernel_cuda(
     const std::optional<at::Tensor>& value,
     const at::Tensor& mat,
     c10::string_view reduce_str,
-    const std::optional<at::Tensor>& /*row*/,
-    const std::optional<at::Tensor>& /*colptr*/,
-    const std::optional<at::Tensor>& /*csr2csc*/) {
+    const std::optional<at::Tensor>& row,
+    const std::optional<at::Tensor>& colptr,
+    const std::optional<at::Tensor>& csr2csc) {
   const auto reduce = to_reduction_type(reduce_str);
   TORCH_CHECK(reduce == ReductionType::SUM || reduce == ReductionType::MEAN ||
                   reduce == ReductionType::MIN || reduce == ReductionType::MAX,
               "spmm does not support reduction '", std::string(reduce_str),
               "'");
-  TORCH_CHECK(rowptr.dim() == 1 && rowptr.numel() >= 1,
-              "'rowptr' needs to be a non-empty one-dimensional tensor");
-  TORCH_CHECK(col.dim() == 1, "'col' needs to be one-dimensional");
-  if (value.has_value()) {
-    TORCH_CHECK(value->dim() == 1 && value->size(0) == col.size(0),
-                "'value' needs to be one-dimensional and match 'col'");
-    TORCH_CHECK(value->scalar_type() == mat.scalar_type(),
-                "'value' and 'mat' need to have the same data type");
-  }
-  TORCH_CHECK(mat.dim() >= 2, "'mat' needs to be at least two-dimensional");
+  detail::check_spmm_inputs(rowptr, col, value, mat, row, colptr, csr2csc);
   const c10::cuda::CUDAGuard device_guard(mat.device());
 
   const auto rowptr_c = rowptr.contiguous();
@@ -168,6 +175,8 @@ std::tuple<at::Tensor, at::Tensor> spmm_kernel_cuda(
 
   int64_t* arg_out_data =
       has_arg(reduce) ? arg_out.data_ptr<int64_t>() : nullptr;
+  TORCH_CHECK((K + 31) / 32 <= 65535,
+              "'spmm' feature dimension exceeds the CUDA grid limit");
   const auto blocks = dim3((32 * B * M + THREADS - 1) / THREADS, (K + 31) / 32);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
@@ -215,14 +224,20 @@ __global__ void spmm_value_backward_kernel(const int64_t* row_data,
   int lane_idx = thread_idx & (32 - 1);  // thread_idx % 32
 
   if (index_idx < E) {
-    int row = __ldg(row_data + index_idx);
-    int col = __ldg(col_data + index_idx);
+    using opmath_t = detail::spmm_acc_t<scalar_t>;
+    const int64_t row = __ldg(row_data + index_idx);
+    const int64_t col = __ldg(col_data + index_idx);
+    CUDA_KERNEL_ASSERT(row >= 0 && row < M && col >= 0 && col < N);
+    const auto row_start = __ldg(rowptr_data + row);
+    const auto row_end = __ldg(rowptr_data + row + 1);
+    CUDA_KERNEL_ASSERT(row_start >= 0 && row_start <= index_idx &&
+                       index_idx < row_end && row_end <= E);
 
-    scalar_t val = static_cast<scalar_t>(0);
+    opmath_t val = 0;
     for (int b = 0; b < B; b++) {
-      for (int k = lane_idx; k < K; k += 32) {
-        val += mat_data[b * N * K + col * K + k] *
-               grad_data[b * M * K + row * K + k];
+      for (int64_t k = lane_idx; k < K; k += 32) {
+        val += static_cast<opmath_t>(mat_data[b * N * K + col * K + k]) *
+               static_cast<opmath_t>(grad_data[b * M * K + row * K + k]);
       }
     }
 
@@ -232,12 +247,9 @@ __global__ void spmm_value_backward_kernel(const int64_t* row_data,
     }
 
     if (lane_idx == 0) {
-      if (REDUCE == ReductionType::MEAN) {
-        int row_start = __ldg(rowptr_data + row);
-        int row_end = __ldg(rowptr_data + row + 1);
-        val /= static_cast<scalar_t>(max(row_end - row_start, 1));
-      }
-      out_data[index_idx] = val;
+      if (REDUCE == ReductionType::MEAN)
+        val /= static_cast<opmath_t>(row_end - row_start);
+      out_data[index_idx] = static_cast<scalar_t>(val);
     }
   }
 }
@@ -251,6 +263,8 @@ at::Tensor spmm_value_backward_kernel_cuda(const at::Tensor& row,
   const auto reduce = to_reduction_type(reduce_str);
   TORCH_CHECK(reduce == ReductionType::SUM || reduce == ReductionType::MEAN,
               "spmm_value_backward only supports 'sum' and 'mean' reductions");
+  detail::check_spmm_inputs(rowptr, col, std::nullopt, mat, row, std::nullopt,
+                            std::nullopt, grad);
   const c10::cuda::CUDAGuard device_guard(mat.device());
 
   const auto row_c = row.contiguous();
@@ -266,7 +280,7 @@ at::Tensor spmm_value_backward_kernel_cuda(const at::Tensor& row,
   const auto B = batch_size(mat_c);
 
   auto out = at::zeros({E}, grad_c.options());
-  if (E == 0 || K == 0)
+  if (E == 0 || K == 0 || B == 0)
     return out;
   TORCH_CHECK(at::cuda::detail::canUse32BitIndexMath(mat_c) &&
                   at::cuda::detail::canUse32BitIndexMath(grad_c) &&
