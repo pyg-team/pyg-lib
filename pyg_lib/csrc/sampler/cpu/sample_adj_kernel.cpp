@@ -28,6 +28,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> sample_adj_kernel(
                   col.scalar_type() == at::kLong &&
                   idx.scalar_type() == at::kLong,
               "Inputs need to be of type 'torch.long'");
+  TORCH_CHECK(rowptr.dim() == 1 && col.dim() == 1 && idx.dim() == 1,
+              "Inputs need to be one-dimensional");
 
   const auto rowptr_c = rowptr.contiguous();
   const auto col_c = col.contiguous();
@@ -54,6 +56,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> sample_adj_kernel(
 
   const auto add_neighbor = [&](int64_t i, int64_t e) {
     const auto c = col_data[e];
+    TORCH_CHECK(c >= 0, "Column index must be non-negative");
     auto it = n_id_map.find(c);
     if (it == n_id_map.end()) {
       it = n_id_map.emplace(c, n_ids.size()).first;
@@ -64,7 +67,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> sample_adj_kernel(
 
   for (int64_t i = 0; i < num_seeds; ++i) {
     const auto n = idx_data[i];
+    TORCH_CHECK(n >= 0 && n < rowptr.numel() - 1, "Node index out of bounds");
     const auto row_start = rowptr_data[n], row_end = rowptr_data[n + 1];
+    TORCH_CHECK(
+        row_start >= 0 && row_start <= row_end && row_end <= col.numel(),
+        "Invalid rowptr range");
     const auto row_count = row_end - row_start;
 
     if (num_neighbors < 0) {  // No sampling.

@@ -24,6 +24,17 @@ constexpr int64_t MAX_NEIGHBORS = 50;
 
 using Generator = pyg::random::RandintEngine<int64_t>;
 
+std::pair<int64_t, int64_t> col_range(const int64_t* colptr,
+                                      int64_t num_cols,
+                                      int64_t num_edges,
+                                      int64_t w) {
+  TORCH_CHECK(w >= 0 && w < num_cols, "Node index out of bounds");
+  const auto start = colptr[w], end = colptr[w + 1];
+  TORCH_CHECK(start >= 0 && start <= end && end <= num_edges,
+              "Invalid colptr range");
+  return std::make_pair(start, end);
+}
+
 edge_type split(const rel_type& rel) {
   std::vector<std::string> result(3);
   size_t start = 0;
@@ -99,10 +110,13 @@ void update_budget_(
     const auto& to_local_src_node = to_local_node_dict.at(src_node_type);
     const auto* colptr_data = kv.value().const_data_ptr<int64_t>();
     const auto* row_data = row_dict.at(rel).const_data_ptr<int64_t>();
+    const auto num_cols = kv.value().numel() - 1;
+    const auto num_edges = row_dict.at(rel).numel();
     auto& src_budget = budget_dict->at(src_node_type);
 
     for (const auto& w : samples) {
-      const auto col_start = colptr_data[w], col_end = colptr_data[w + 1];
+      const auto [col_start, col_end] =
+          col_range(colptr_data, num_cols, num_edges, w);
       if (col_end - col_start > MAX_NEIGHBORS) {
         // There might be same neighbors with large neighborhood sizes.
         // In order to prevent that we fill our budget with many values of low
@@ -111,6 +125,7 @@ void update_budget_(
             choice(col_end - col_start, MAX_NEIGHBORS, generator);
         for (const auto i : indices) {
           const auto v = row_data[col_start + i];
+          TORCH_CHECK(v >= 0, "Row index must be non-negative");
           // Only add the neighbor in case we have not yet seen it before:
           if (to_local_src_node.find(v) == to_local_src_node.end())
             src_budget[v] += 1.f / static_cast<float>(MAX_NEIGHBORS);
@@ -119,6 +134,7 @@ void update_budget_(
         const auto inv_deg = 1.f / static_cast<float>(col_end - col_start);
         for (int64_t i = col_start; i < col_end; ++i) {
           const auto v = row_data[i];
+          TORCH_CHECK(v >= 0, "Row index must be non-negative");
           // Only add the neighbor in case we have not yet seen it before:
           if (to_local_src_node.find(v) == to_local_src_node.end())
             src_budget[v] += inv_deg;
@@ -158,6 +174,7 @@ hgt_sample_kernel(
     const c10::Dict<node_type, at::Tensor>& input_node_dict,
     const c10::Dict<node_type, std::vector<int64_t>>& num_samples_dict,
     int64_t num_hops) {
+  TORCH_CHECK(num_hops >= 0, "'num_hops' needs to be non-negative");
   Generator generator;
 
   // Create a mapping to convert single string relations to edge type triplets:
@@ -171,6 +188,8 @@ hgt_sample_kernel(
     TORCH_CHECK(row_dict.at(rel).is_cpu() &&
                     row_dict.at(rel).scalar_type() == at::kLong,
                 "'row_dict' needs to hold CPU tensors of type 'torch.long'");
+    TORCH_CHECK(kv.value().dim() == 1 && row_dict.at(rel).dim() == 1,
+                "CSC tensors need to be one-dimensional");
     to_edge_type[rel] = split(rel);
   }
 
@@ -208,6 +227,11 @@ hgt_sample_kernel(
     const auto& type = kv.key();
     TORCH_CHECK(num_samples_dict.contains(type),
                 "'num_samples_dict' is missing node type '", type, "'");
+    TORCH_CHECK(kv.value().is_cpu() && kv.value().scalar_type() == at::kLong,
+                "'input_node_dict' needs to hold CPU tensors of type "
+                "'torch.long'");
+    TORCH_CHECK(kv.value().dim() == 1,
+                "Input node tensors need to be one-dimensional");
     const auto input_node = kv.value().contiguous();
     const auto* input_node_data = input_node.const_data_ptr<int64_t>();
 
@@ -215,6 +239,7 @@ hgt_sample_kernel(
     auto& to_local_node = to_local_node_dict.at(type);
     for (int64_t i = 0; i < input_node.numel(); ++i) {
       const auto v = input_node_data[i];
+      TORCH_CHECK(v >= 0, "Node index out of bounds");
       to_local_node[v] = nodes.size();
       nodes.push_back(v);
     }
@@ -272,6 +297,8 @@ hgt_sample_kernel(
 
     const auto* colptr_data = kv.value().const_data_ptr<int64_t>();
     const auto* row_data = rows.at(rel).const_data_ptr<int64_t>();
+    const auto num_cols = kv.value().numel() - 1;
+    const auto num_edges = rows.at(rel).numel();
 
     const auto& dst_nodes = nodes_dict.at(dst_node_type);
     const auto& to_local_src_node = to_local_node_dict.at(src_node_type);
@@ -288,7 +315,8 @@ hgt_sample_kernel(
 
     for (int64_t i = 0; i < static_cast<int64_t>(dst_nodes.size()); ++i) {
       const auto w = dst_nodes[i];
-      const auto col_start = colptr_data[w], col_end = colptr_data[w + 1];
+      const auto [col_start, col_end] =
+          col_range(colptr_data, num_cols, num_edges, w);
       if (col_end - col_start > MAX_NEIGHBORS) {
         const auto indices =
             choice(col_end - col_start, MAX_NEIGHBORS, generator);

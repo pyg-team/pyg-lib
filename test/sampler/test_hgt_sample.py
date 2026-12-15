@@ -133,3 +133,23 @@ def test_hgt_sample_invalid():
             {'paper': [1]},
             1,
         )
+
+
+@pytest.mark.parametrize(
+    'colptr, row, seed, error',
+    [
+        ([0, 1], [0], torch.empty(1, device='meta', dtype=torch.long), 'CPU'),
+        ([0, 1], [0], torch.tensor([1]), 'out of bounds'),
+        ([0, 1], [1], torch.tensor([0]), 'out of bounds'),
+        ([0, 2], [0], torch.tensor([0]), 'Invalid colptr'),
+    ],
+)
+def test_hgt_sample_invalid_inputs(colptr, row, seed, error):
+    with pytest.raises(RuntimeError, match=error):
+        pyg_lib.sampler.hgt_sample(
+            {'a__r__a': torch.tensor(colptr)},
+            {'a__r__a': torch.tensor(row)},
+            {'a': seed},
+            {'a': [1]},
+            1,
+        )

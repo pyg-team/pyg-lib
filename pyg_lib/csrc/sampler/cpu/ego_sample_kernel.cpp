@@ -36,6 +36,9 @@ ego_k_hop_sample_adj_kernel(const at::Tensor& rowptr,
                   col.scalar_type() == at::kLong &&
                   idx.scalar_type() == at::kLong,
               "Inputs need to be of type 'torch.long'");
+  TORCH_CHECK(rowptr.dim() == 1 && col.dim() == 1 && idx.dim() == 1,
+              "Inputs need to be one-dimensional");
+  TORCH_CHECK(depth >= 0, "'depth' needs to be non-negative");
 
   const auto rowptr_c = rowptr.contiguous();
   const auto col_c = col.contiguous();
@@ -44,6 +47,13 @@ ego_k_hop_sample_adj_kernel(const at::Tensor& rowptr,
   const auto col_data = col_c.const_data_ptr<int64_t>();
   const auto idx_data = idx_c.const_data_ptr<int64_t>();
   const auto num_seeds = idx_c.numel();
+  const auto row_range = [&](int64_t v) {
+    TORCH_CHECK(v >= 0 && v < rowptr.numel() - 1, "Node index out of bounds");
+    const auto start = rowptr_data[v], end = rowptr_data[v + 1];
+    TORCH_CHECK(start >= 0 && start <= end && end <= col.numel(),
+                "Invalid rowptr range");
+    return std::make_pair(start, end);
+  };
 
   auto out_root_n_id = at::empty({num_seeds}, col.options());
   auto out_ptr = at::zeros({num_seeds + 1}, col.options());
@@ -71,19 +81,21 @@ ego_k_hop_sample_adj_kernel(const at::Tensor& rowptr,
       n_ids.push_back(idx_data[g]);
 
       int64_t vec_start = 0, vec_end = n_ids.size();
-      for (int64_t d = 0; d < depth; ++d) {
+      for (int64_t d = 0; d < depth && vec_start < vec_end; ++d) {
         for (int64_t i = vec_start; i < vec_end; ++i) {
-          const auto v = n_ids[i];
-          const auto row_start = rowptr_data[v], row_end = rowptr_data[v + 1];
+          const auto [row_start, row_end] = row_range(n_ids[i]);
           const auto row_count = row_end - row_start;
+          if (row_count == 0)
+            continue;
 
           const auto add = [&](int64_t e) {
             const auto w = col_data[e];
-            n_id_set.insert(w);
-            n_ids.push_back(w);
+            // With full neighborhoods, each vertex only needs expanding once.
+            if (n_id_set.insert(w).second || num_neighbors >= 0)
+              n_ids.push_back(w);
           };
 
-          if (num_neighbors < 0 || row_count <= num_neighbors) {
+          if (num_neighbors < 0 || (!replace && row_count <= num_neighbors)) {
             for (int64_t e = row_start; e < row_end; ++e)
               add(e);
           } else if (replace) {
@@ -112,7 +124,7 @@ ego_k_hop_sample_adj_kernel(const at::Tensor& rowptr,
 
       std::vector<int64_t> rowptrs, cols, e_ids;
       for (const auto v : n_ids) {
-        const auto row_start = rowptr_data[v], row_end = rowptr_data[v + 1];
+        const auto [row_start, row_end] = row_range(v);
         for (int64_t e = row_start; e < row_end; ++e) {
           const auto it = n_id_map.find(col_data[e]);
           if (it != n_id_map.end()) {

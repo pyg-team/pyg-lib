@@ -83,7 +83,41 @@ def test_sample_adj_empty():
     assert out_col.numel() == n_id.numel() == e_id.numel() == 0
 
 
-@pytest.mark.parametrize('depth', [0, 1, 2])
+@pytest.mark.parametrize(
+    'rowptr, seed',
+    [
+        ([0, 1], -1),
+        ([0, 1], 1),
+        ([-1, 1], 0),
+        ([1, 0], 0),
+        ([0, 2], 0),
+    ],
+)
+def test_invalid_csr(rowptr, seed):
+    args = torch.tensor(rowptr), torch.tensor([0]), torch.tensor([seed])
+    with pytest.raises(RuntimeError, match='out of bounds|Invalid rowptr'):
+        pyg_lib.sampler.sample_adj(*args, -1)
+    with pytest.raises(RuntimeError, match='out of bounds|Invalid rowptr'):
+        pyg_lib.sampler.ego_k_hop_sample_adj(*args, 1, -1)
+
+
+def test_sample_adj_uniform():
+    # Modulo reduction of 16 random bits would put half of the draws in
+    # the first third of this row.
+    degree = 3 * 2**14
+    with torch.random.fork_rng(devices=[]):
+        torch.default_generator.manual_seed(12345)
+        _, _, _, edges = pyg_lib.sampler.sample_adj(
+            torch.tensor([0, degree]),
+            torch.arange(degree),
+            torch.tensor([0]),
+            10000,
+            replace=True,
+        )
+    assert abs((edges < degree // 3).float().mean().item() - 1 / 3) < 0.05
+
+
+@pytest.mark.parametrize('depth', [0, 1, 2, 8])
 def test_ego_k_hop_sample_adj_full(depth):
     rowptr, col = graph()
     idx = torch.tensor([2, 1, 4])
@@ -142,3 +176,32 @@ def test_ego_k_hop_sample_adj_empty():
     assert out[0].tolist() == [0]
     assert out[4].tolist() == [0]
     assert all(t.numel() == 0 for t in (out[1], out[2], out[3], out[5]))
+
+
+def test_ego_k_hop_sample_adj_invalid_neighbor():
+    with pytest.raises(RuntimeError, match='out of bounds'):
+        pyg_lib.sampler.ego_k_hop_sample_adj(
+            torch.tensor([0, 1]),
+            torch.tensor([1]),
+            torch.tensor([0]),
+            1,
+            -1,
+        )
+
+
+def test_ego_k_hop_sample_adj_replace():
+    # Even when fanout equals degree, a neighbor can be drawn twice.
+    rowptr = torch.tensor([0, 2, 2, 2])
+    col = torch.tensor([1, 2])
+    roots = torch.zeros(64, dtype=torch.long)
+    with torch.random.fork_rng(devices=[]):
+        torch.default_generator.manual_seed(12345)
+        out = pyg_lib.sampler.ego_k_hop_sample_adj(
+            rowptr,
+            col,
+            roots,
+            1,
+            2,
+            replace=True,
+        )
+    assert set(out[4].diff().tolist()) == {2, 3}
