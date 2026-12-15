@@ -1,7 +1,11 @@
+import sys
 from typing import Optional
 
 import torch
 from torch import Tensor
+
+# Older builds bundled a METIS revision with a coarsening buffer overflow.
+WITH_METIS = sys.platform != 'win32'
 
 
 def metis(
@@ -17,6 +21,9 @@ def metis(
     and Large Graph Convolutional Networks"
     <https://arxiv.org/abs/1905.07953>`_ paper.
 
+    The input must be a simple undirected graph without self-loops or
+    duplicate edges.
+
     Args:
         rowptr: Compressed source node indices.
         col: Target node indices.
@@ -27,7 +34,7 @@ def metis(
             bisection instead of multilevel k-way partitioning.
 
     Returns:
-        A vector that assings each node to a partition.
+        A vector that assigns each node to a partition.
     """
     return torch.ops.pyg.metis(
         rowptr,

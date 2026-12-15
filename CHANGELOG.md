@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updated METIS to fix a buffer overflow during graph coarsening
 - Fixed segment gradients for source positions outside CSR pointer ranges and retained gather gradients for unsorted COO indices
 
 ### Security
