@@ -4,6 +4,8 @@ import torch
 import torch.utils._pytree as pytree
 from torch import Tensor
 
+WITH_INTEGER_MEAN = True
+
 
 def _pytreeify(cls):
     r"""A pytree is Python nested data structure. It is a tree in the sense
@@ -787,7 +789,7 @@ def scatter(
         return scatter_min(src, index, dim, out, dim_size)[0]
     if reduce == 'max':
         return scatter_max(src, index, dim, out, dim_size)[0]
-    raise ValueError(f'Unknown reduce: {reduce!r}')
+    raise ValueError(f"Unknown reduce: '{reduce}'")
 
 
 def segment_coo(
@@ -810,7 +812,7 @@ def segment_coo(
         return segment_min_coo(src, index, out, dim_size)[0]
     if reduce == 'max':
         return segment_max_coo(src, index, out, dim_size)[0]
-    raise ValueError(f'Unknown reduce: {reduce!r}')
+    raise ValueError(f"Unknown reduce: '{reduce}'")
 
 
 def segment_csr(
@@ -832,7 +834,7 @@ def segment_csr(
         return segment_min_csr(src, indptr, out)[0]
     if reduce == 'max':
         return segment_max_csr(src, indptr, out)[0]
-    raise ValueError(f'Unknown reduce: {reduce!r}')
+    raise ValueError(f"Unknown reduce: '{reduce}'")
 
 
 def scatter_softmax(

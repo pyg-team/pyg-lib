@@ -5,9 +5,9 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/library.h>
-#include <ATen/cuda/detail/IndexUtils.cuh>
 #include <ATen/cuda/detail/TensorInfo.cuh>
 
+#include "segment.cuh"
 #include "shuffle.cuh"
 
 namespace pyg {
@@ -55,22 +55,9 @@ static inline __device__ bool device_gt(scalar_t a, scalar_t b) {
   }
 }
 
-// Convention 12: dynamic block sizing — replicates the inline `threads()` /
-// `blocks()` pattern used in `segment_coo_kernel.cu` / `scatter_kernel.cu`.
-// Each `.cu` file in `pyg_lib/csrc/ops/cuda/` carries its own copy until a
-// shared helper lands.
 int threads() {
   const auto props = at::cuda::getCurrentDeviceProperties();
   return std::min(props->maxThreadsPerBlock, 1024);
-}
-
-int blocks(int numel) {
-  const auto props = at::cuda::getCurrentDeviceProperties();
-  const auto blocks_per_sm = props->maxThreadsPerMultiProcessor / 256;
-  const auto max_blocks = props->multiProcessorCount * blocks_per_sm;
-  const auto max_threads = threads();
-  return std::max(
-      1, std::min(max_blocks, (numel + max_threads - 1) / max_threads));
 }
 
 // Strided-offset helper specialised for `indptr` row pointers.
@@ -262,7 +249,7 @@ at::Tensor segment_sum_csr_kernel(
     out = at::zeros(out_sizes, src_c.options());
   }
 
-  if (src_c.numel() == 0) {
+  if (src_c.numel() == 0 || out.numel() == 0) {
     return out;
   }
 
@@ -273,7 +260,7 @@ at::Tensor segment_sum_csr_kernel(
   const auto K = out.numel() / N;
   const auto E = src_c.size(dim);
 
-  auto indptr_info = at::cuda::detail::getTensorInfo<int64_t, int>(indptr_c);
+  auto indptr_info = segment_index_info(src_c, indptr_c, out);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
   AT_DISPATCH_ALL_TYPES_AND2(
@@ -286,14 +273,14 @@ at::Tensor segment_sum_csr_kernel(
           // One thread per row, sequential inner sum. No SHFL — TB == 1
           // means there's only one lane per row.
           const int T = threads();
-          const int B = blocks(static_cast<int>(N));
+          const int B = segment_blocks(N, T);
           segment_sum_csr_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
         } else {
           // One thread per (row, col). Sequential row scan in inner loop.
           const int T = threads();
-          const int B = blocks(static_cast<int>(N * K));
+          const int B = segment_blocks(N * K, T);
           segment_sum_csr_broadcast_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, K, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -322,14 +309,10 @@ at::Tensor segment_sum_csr_kernel(
 // because COO `index` can repeat arbitrarily), CSR row lengths are trivially
 // available from `indptr` — no extra kernel launch.
 //
-// `out=` contract: matches upstream — divides into a fresh `at::zeros` buffer,
-// or into the caller-supplied buffer (where the sum kernel's `+=` accumulates
-// before the divide, then we divide the **combined** value by the row length).
-// This is the same combined semantic as `segment_mean_coo`.
+// Like the CPU kernel, overwrite the supplied output including empty rows.
 //
-// Dispatch: `AT_DISPATCH_FLOATING_TYPES_AND2` for the floating mean path
-// (true division); integer types take the `floor` path. Same convention as
-// `segment_mean_coo`.
+// Floating means use true division; integer means preserve the source
+// dtype and truncate the division, matching the CPU CSR kernel.
 
 at::Tensor segment_mean_csr_kernel(
     const at::Tensor& src,
@@ -361,15 +344,22 @@ at::Tensor segment_mean_csr_kernel(
 
   const auto dim = indptr_b.dim() - 1;
 
-  auto src_c = src.contiguous();
+  // Keep integer sums and row lengths in int64 until after division.
+  const auto dtype = at::isIntegralType(src.scalar_type(), false)
+                         ? at::kLong
+                         : at::toOpMathType(src.scalar_type());
+  auto src_c = src.to(dtype).contiguous();
   auto indptr_c = indptr_b.contiguous();
 
   at::Tensor out;
   const bool out_was_provided = optional_out.has_value();
   if (out_was_provided) {
-    // Caller owns the buffer; we accumulate into it during the sum pass and
-    // then divide the combined value (mirrors `segment_mean_coo` semantics).
-    out = optional_out.value().contiguous();
+    out = optional_out.value();
+    TORCH_CHECK(out.device() == src.device(),
+                "out and src must be on the same device");
+    TORCH_CHECK(
+        out.scalar_type() == src.scalar_type(),
+        "segment_mean_csr (CUDA): out and src must have the same dtype");
     for (int64_t i = 0; i < out.dim(); ++i) {
       if (i != dim) {
         TORCH_CHECK(src_c.size(i) == out.size(i),
@@ -381,6 +371,7 @@ at::Tensor segment_mean_csr_kernel(
                 "segment_mean_csr (CUDA): out.size(", dim,
                 ") must equal indptr.size(-1) - 1 (got ", out.size(dim), " vs ",
                 indptr_c.size(dim) - 1, ")");
+    out.zero_();
   } else {
     auto out_sizes = src_c.sizes().vec();
     out_sizes[dim] = std::max<int64_t>(indptr_c.size(dim) - 1, 0);
@@ -390,35 +381,34 @@ at::Tensor segment_mean_csr_kernel(
     out = at::zeros(out_sizes, src_c.options());
   }
 
-  if (src_c.numel() == 0) {
-    return out;
+  if (src_c.numel() == 0 || out.numel() == 0) {
+    return out.to(src.scalar_type());
   }
 
   const auto N = out.size(dim) * (indptr_c.numel() / indptr_c.size(-1));
   const auto K = out.numel() / N;
   const auto E = src_c.size(dim);
 
-  auto indptr_info = at::cuda::detail::getTensorInfo<int64_t, int>(indptr_c);
+  auto indptr_info = segment_index_info(src_c, indptr_c, out);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
-  // -------- Pass 1: sum into `out`. Reuses the `segment_sum_csr_*` kernels.
-  // Mean uses floating-point div, so dispatch on floating types (+ Half /
-  // BFloat16). Mirrors the `segment_mean_coo` dispatch.
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  // -------- Pass 1: accumulate with the `segment_sum_csr_*` kernels.
+  auto sums = out.to(dtype).contiguous();
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_csr_cuda", [&] {
         const auto* src_data = src_c.data_ptr<scalar_t>();
-        auto* out_data = out.data_ptr<scalar_t>();
+        auto* out_data = sums.data_ptr<scalar_t>();
 
         if (K == 1) {
           const int T = threads();
-          const int B = blocks(static_cast<int>(N));
+          const int B = segment_blocks(N, T);
           segment_sum_csr_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
         } else {
           const int T = threads();
-          const int B = blocks(static_cast<int>(N * K));
+          const int B = segment_blocks(N * K, T);
           segment_sum_csr_broadcast_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, K, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -430,18 +420,21 @@ at::Tensor segment_mean_csr_kernel(
   // `indptr.diff()` along the last dim gives the per-row source-element
   // count, shape `[..., rows]` (matches `out` along dims `[0, dim]`). Empty
   // rows have count 0; mask them up to 1 so the broadcast divide preserves
-  // the zero-init in those slots. Cast to `out.dtype()` so the broadcast
+  // the zero-init in those slots. Cast to `sums.dtype()` so the broadcast
   // matches the output's scalar type. Then unsqueeze trailing K dims to
   // broadcast along the feature axis. Same divide pattern as
   // `segment_mean_coo`.
-  auto count = indptr_c.diff(/*n=*/1, /*dim=*/-1).to(out.options());
+  auto count = indptr_c.diff(/*n=*/1, /*dim=*/-1).to(sums.options());
   count.masked_fill_(count == 0, 1);
   for (int64_t i = dim + 1; i < out.dim(); ++i) {
     count = count.unsqueeze(-1);
   }
-  out.true_divide_(count);
+  if (sums.is_floating_point())
+    sums.true_divide_(count);
+  else
+    sums.div_(count, "trunc");
 
-  return out;
+  return out_was_provided ? out.copy_(sums) : sums.to(src.scalar_type());
 }
 
 // ============================================================================
@@ -576,7 +569,7 @@ at::Tensor gather_csr_kernel(const at::Tensor& src,
     out = at::empty(out_sizes, src_c.options());
   }
 
-  if (src_c.numel() == 0) {
+  if (src_c.numel() == 0 || out.numel() == 0) {
     if (!optional_out.has_value()) {
       out.fill_(0);
     }
@@ -590,7 +583,7 @@ at::Tensor gather_csr_kernel(const at::Tensor& src,
   const auto K = src_c.numel() / N;
   const auto E = out.size(dim);
 
-  auto indptr_info = at::cuda::detail::getTensorInfo<int64_t, int>(indptr_c);
+  auto indptr_info = segment_index_info(src_c, indptr_c, out);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
   AT_DISPATCH_ALL_TYPES_AND2(
@@ -603,7 +596,7 @@ at::Tensor gather_csr_kernel(const at::Tensor& src,
           // One thread per row writes the row value to all output positions
           // in `[row_start, row_end)`.
           const int T = threads();
-          const int B = blocks(static_cast<int>(N));
+          const int B = segment_blocks(N, T);
           gather_csr_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -611,7 +604,7 @@ at::Tensor gather_csr_kernel(const at::Tensor& src,
           // One thread per (row, col); same write pattern with the trailing
           // `K` extent.
           const int T = threads();
-          const int B = blocks(static_cast<int>(N * K));
+          const int B = segment_blocks(N * K, T);
           gather_csr_broadcast_cuda_kernel<scalar_t>
               <<<B, T, 0, stream>>>(src_data, indptr_info, out_data, N, K, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -688,9 +681,8 @@ __global__ void segment_min_csr_cuda_kernel(
   // the slot within the row.
   constexpr int TB = WARP_SIZE;
 
-  const int thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  const int row_idx = thread_idx / TB;
-  const int lane_idx = thread_idx & (TB - 1);
+  const int row_idx = blockIdx.x * (blockDim.x / TB) + threadIdx.x / TB;
+  const int lane_idx = threadIdx.x & (TB - 1);
 
   if (row_idx >= static_cast<int>(N))
     return;
@@ -887,7 +879,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_csr_kernel(
   auto arg_out = at::full(out.sizes(), E_dim,
                           indptr_c.options().dtype(at::ScalarType::Long));
 
-  if (src_c.numel() == 0) {
+  if (src_c.numel() == 0 || out.numel() == 0) {
     // No contributors at all; every row is empty. Reset to 0 (matching the
     // CPU kernel) when we own `out`. With `out=` supplied, the caller's
     // values are preserved.
@@ -901,7 +893,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_csr_kernel(
   const auto K = out.numel() / N;
   const auto E = src_c.size(dim);
 
-  auto indptr_info = at::cuda::detail::getTensorInfo<int64_t, int>(indptr_c);
+  auto indptr_info = segment_index_info(src_c, indptr_c, out);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
   AT_DISPATCH_ALL_TYPES_AND2(
@@ -917,8 +909,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_csr_kernel(
           // multiple of 32 for sm_60+).
           constexpr int TB = WARP_SIZE;
           const int T = threads();
-          const int B =
-              std::max<int>(1, static_cast<int>((TB * N + T - 1) / T));
+          const int B = segment_blocks(TB * N, T);
           segment_min_csr_cuda_kernel<scalar_t><<<B, T, 0, stream>>>(
               src_data, indptr_info, out_data, arg_out_data, N, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -926,7 +917,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_csr_kernel(
           // One thread per (row, col) pair; sequential row scan inside the
           // thread, no shuffle.
           const int T = threads();
-          const int B = blocks(static_cast<int>(N * K));
+          const int B = segment_blocks(N * K, T);
           segment_min_csr_broadcast_cuda_kernel<scalar_t><<<B, T, 0, stream>>>(
               src_data, indptr_info, out_data, arg_out_data, N, K, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -978,9 +969,8 @@ __global__ void segment_max_csr_cuda_kernel(
     size_t E) {
   constexpr int TB = WARP_SIZE;
 
-  const int thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  const int row_idx = thread_idx / TB;
-  const int lane_idx = thread_idx & (TB - 1);
+  const int row_idx = blockIdx.x * (blockDim.x / TB) + threadIdx.x / TB;
+  const int lane_idx = threadIdx.x & (TB - 1);
 
   if (row_idx >= static_cast<int>(N))
     return;
@@ -1149,7 +1139,7 @@ std::tuple<at::Tensor, at::Tensor> segment_max_csr_kernel(
   auto arg_out = at::full(out.sizes(), E_dim,
                           indptr_c.options().dtype(at::ScalarType::Long));
 
-  if (src_c.numel() == 0) {
+  if (src_c.numel() == 0 || out.numel() == 0) {
     if (!out_was_provided) {
       out.zero_();
     }
@@ -1160,7 +1150,7 @@ std::tuple<at::Tensor, at::Tensor> segment_max_csr_kernel(
   const auto K = out.numel() / N;
   const auto E = src_c.size(dim);
 
-  auto indptr_info = at::cuda::detail::getTensorInfo<int64_t, int>(indptr_c);
+  auto indptr_info = segment_index_info(src_c, indptr_c, out);
   const auto stream = at::cuda::getCurrentCUDAStream();
 
   AT_DISPATCH_ALL_TYPES_AND2(
@@ -1173,14 +1163,13 @@ std::tuple<at::Tensor, at::Tensor> segment_max_csr_kernel(
         if (K == 1) {
           constexpr int TB = WARP_SIZE;
           const int T = threads();
-          const int B =
-              std::max<int>(1, static_cast<int>((TB * N + T - 1) / T));
+          const int B = segment_blocks(TB * N, T);
           segment_max_csr_cuda_kernel<scalar_t><<<B, T, 0, stream>>>(
               src_data, indptr_info, out_data, arg_out_data, N, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();
         } else {
           const int T = threads();
-          const int B = blocks(static_cast<int>(N * K));
+          const int B = segment_blocks(N * K, T);
           segment_max_csr_broadcast_cuda_kernel<scalar_t><<<B, T, 0, stream>>>(
               src_data, indptr_info, out_data, arg_out_data, N, K, E);
           C10_CUDA_KERNEL_LAUNCH_CHECK();

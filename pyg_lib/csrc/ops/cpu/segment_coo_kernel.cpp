@@ -3,12 +3,42 @@
 #include <ATen/ATen.h>
 #include <ATen/OpMathType.h>
 #include <ATen/Parallel.h>
+#include <c10/util/generic_math.h>
 #include <torch/library.h>
+
+#include <algorithm>
+#include <limits>
+#include <type_traits>
 
 namespace pyg {
 namespace ops {
 
 namespace {
+
+// Validate complete rows before using any index as an output offset. In
+// particular, an unsorted row can have a larger entry than its final index.
+int64_t checked_dim_size(const at::Tensor& index,
+                         const std::optional<at::Tensor>& out,
+                         std::optional<int64_t> dim_size) {
+  if (out.has_value())
+    dim_size = out->size(index.dim() - 1);
+  if (index.numel() == 0)
+    return dim_size.value_or(0);
+
+  const auto* data = index.const_data_ptr<int64_t>();
+  const auto width = index.size(-1);
+  int64_t max_index = -1;
+  for (int64_t i = 0; i < index.numel(); i += width) {
+    const auto* row = data + i;
+    TORCH_CHECK(std::is_sorted(row, row + width), "'index' needs to be sorted");
+    TORCH_CHECK(row[0] >= 0, "'index' needs to be non-negative");
+    max_index = std::max(max_index, row[width - 1]);
+  }
+  TORCH_CHECK(
+      max_index < dim_size.value_or(std::numeric_limits<int64_t>::max()),
+      "'index' exceeds the output size");
+  return dim_size.value_or(max_index + 1);
+}
 
 // CPU implementation of `pyg::segment_sum_coo`.
 //
@@ -48,6 +78,7 @@ at::Tensor segment_sum_coo_kernel(const at::Tensor& src,
   for (int64_t i = 0; i < index.dim(); ++i)
     sizes[i] = src.size(i);
   auto index_b = index.expand(sizes).contiguous();
+  const auto num_segments = checked_dim_size(index_b, optional_out, dim_size);
 
   auto src_c = src.contiguous();
 
@@ -61,16 +92,7 @@ at::Tensor segment_sum_coo_kernel(const at::Tensor& src,
     }
   } else {
     auto out_sizes = src_c.sizes().vec();
-    if (dim_size.has_value()) {
-      out_sizes[dim] = dim_size.value();
-    } else if (index_b.numel() == 0) {
-      out_sizes[dim] = 0;
-    } else {
-      // Last index in the (sorted-ascending) last row gives `dim_size - 1`.
-      auto tmp = index_b.select(dim, index_b.size(dim) - 1);
-      tmp = tmp.numel() > 1 ? tmp.max() : tmp;
-      out_sizes[dim] = 1 + *tmp.data_ptr<int64_t>();
-    }
+    out_sizes[dim] = num_segments;
     // Zero-init the freshly allocated buffer so the accumulate loop below
     // produces the correct result.
     out = at::zeros(out_sizes, src_c.options());
@@ -171,13 +193,9 @@ at::Tensor segment_sum_coo_kernel(const at::Tensor& src,
 
 // CPU implementation of `pyg::segment_mean_coo`.
 //
-// Same layout/shape as `segment_sum_coo_kernel`: sequential pass over the
-// sorted-ascending `index`, accumulate runs of equal indices, but ALSO track
-// the per-bucket count and divide at the end. The count tensor is allocated
-// with shape `index.sizes()` with the last dim replaced by `N` (i.e. without
-// the trailing K dims) — this is a flat `B*N` count, matching upstream
-// `segment_coo_cpu.cpp:54-56`. Backward gathers this 1-D-per-row count and
-// `unsqueeze`s along K, so we keep the storage minimal here.
+// Scan the sorted indices in the same order as `segment_sum_coo_kernel`.
+// Divide each run's sum by its length before
+// casting back to the source dtype. Empty buckets never enter the loop.
 //
 // `out=` contract: upstream MEAN does **not** honor an accumulate contract
 // (it overwrites buckets touched by `index`). We match that. Buckets not
@@ -202,6 +220,7 @@ at::Tensor segment_mean_coo_kernel(
   for (int64_t i = 0; i < index.dim(); ++i)
     sizes[i] = src.size(i);
   auto index_b = index.expand(sizes).contiguous();
+  const auto num_segments = checked_dim_size(index_b, optional_out, dim_size);
 
   auto src_c = src.contiguous();
 
@@ -215,15 +234,7 @@ at::Tensor segment_mean_coo_kernel(
     }
   } else {
     auto out_sizes = src_c.sizes().vec();
-    if (dim_size.has_value()) {
-      out_sizes[dim] = dim_size.value();
-    } else if (index_b.numel() == 0) {
-      out_sizes[dim] = 0;
-    } else {
-      auto tmp = index_b.select(dim, index_b.size(dim) - 1);
-      tmp = tmp.numel() > 1 ? tmp.max() : tmp;
-      out_sizes[dim] = 1 + *tmp.data_ptr<int64_t>();
-    }
+    out_sizes[dim] = num_segments;
     out = at::zeros(out_sizes, src_c.options());
   }
 
@@ -238,21 +249,20 @@ at::Tensor segment_mean_coo_kernel(
   const int64_t K = src_c.numel() / index_b.numel();
   const int64_t N = out.size(dim);
 
-  // Count storage: shape `index_b.shape` with last dim replaced by `N`. This
-  // is `B*N` flat per the `dim` axis — no trailing K. Allocate as float to
-  // match `out`'s scalar type at division time, but use the same dtype as
-  // `out` so we can re-use the dispatcher branch.
-  auto count_sizes = index_b.sizes().vec();
-  count_sizes[dim] = N;
-  auto count = at::zeros(count_sizes, src_c.options());
-
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_coo_cpu", [&] {
-        using opmath_t = at::opmath_type<scalar_t>;
+        using opmath_t = std::conditional_t<std::is_integral_v<scalar_t>,
+                                            int64_t, at::opmath_type<scalar_t>>;
+        const auto mean = [](opmath_t sum, int64_t count) -> scalar_t {
+          if constexpr (std::is_integral_v<scalar_t>)
+            return static_cast<scalar_t>(
+                c10::div_floor_integer<int64_t>(sum, count));
+          else
+            return static_cast<scalar_t>(sum / static_cast<opmath_t>(count));
+        };
         const auto* src_data = src_c.data_ptr<scalar_t>();
         auto* out_data = out.data_ptr<scalar_t>();
-        auto* count_data = count.data_ptr<scalar_t>();
         const auto* index_data = index_b.data_ptr<int64_t>();
 
         at::parallel_for(
@@ -261,7 +271,6 @@ at::Tensor segment_mean_coo_kernel(
                 const int64_t src_off = b * E * K;
                 const int64_t out_off = b * N * K;
                 const int64_t idx_off = b * E;
-                const int64_t cnt_off = b * N;
 
                 if (E == 0)
                   continue;
@@ -277,9 +286,8 @@ at::Tensor segment_mean_coo_kernel(
                     const int64_t next_idx =
                         last ? cur_idx : index_data[idx_off + e + 1];
                     if (last || next_idx != cur_idx) {
-                      out_data[out_off + cur_idx] = static_cast<scalar_t>(acc);
-                      count_data[cnt_off + cur_idx] =
-                          static_cast<scalar_t>(e + 1 - run_start);
+                      out_data[out_off + cur_idx] =
+                          mean(acc, e + 1 - run_start);
                       if (!last) {
                         cur_idx = next_idx;
                         acc = static_cast<opmath_t>(0);
@@ -299,9 +307,7 @@ at::Tensor segment_mean_coo_kernel(
                     if (last || next_idx != cur_idx) {
                       for (int64_t k = 0; k < K; ++k)
                         out_data[out_off + cur_idx * K + k] =
-                            static_cast<scalar_t>(acc[k]);
-                      count_data[cnt_off + cur_idx] =
-                          static_cast<scalar_t>(e + 1 - run_start);
+                            mean(acc[k], e + 1 - run_start);
                       if (!last) {
                         cur_idx = next_idx;
                         for (int64_t k = 0; k < K; ++k)
@@ -314,18 +320,6 @@ at::Tensor segment_mean_coo_kernel(
               }
             });
       });
-
-  // Buckets that received no entries have count == 0; clamp to 1 to avoid
-  // division by zero (the corresponding `out` slot is already 0 or
-  // user-supplied and untouched).
-  count.masked_fill_(count < static_cast<int64_t>(1), 1);
-
-  // Broadcast count along trailing K dims by unsqueezing once per trailing
-  // dim of `src` past `index.dim()`.
-  auto count_b = count;
-  for (int64_t i = 0; i < src_c.dim() - index_b.dim(); ++i)
-    count_b = count_b.unsqueeze(-1);
-  out.div_(count_b);
 
   return out;
 }
@@ -374,6 +368,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_coo_kernel(
   for (int64_t i = 0; i < index.dim(); ++i)
     sizes[i] = src.size(i);
   auto index_b = index.expand(sizes).contiguous();
+  const auto num_segments = checked_dim_size(index_b, optional_out, dim_size);
 
   auto src_c = src.contiguous();
 
@@ -387,15 +382,7 @@ std::tuple<at::Tensor, at::Tensor> segment_min_coo_kernel(
     }
   } else {
     auto out_sizes = src_c.sizes().vec();
-    if (dim_size.has_value()) {
-      out_sizes[dim] = dim_size.value();
-    } else if (index_b.numel() == 0) {
-      out_sizes[dim] = 0;
-    } else {
-      auto tmp = index_b.select(dim, index_b.size(dim) - 1);
-      tmp = tmp.numel() > 1 ? tmp.max() : tmp;
-      out_sizes[dim] = 1 + *tmp.data_ptr<int64_t>();
-    }
+    out_sizes[dim] = num_segments;
     // Allocate uninitialized; the dispatch below fills with
     // `numeric_limits<scalar_t>::max()` before the reduction loop.
     out = at::empty(out_sizes, src_c.options());
@@ -534,6 +521,7 @@ std::tuple<at::Tensor, at::Tensor> segment_max_coo_kernel(
   for (int64_t i = 0; i < index.dim(); ++i)
     sizes[i] = src.size(i);
   auto index_b = index.expand(sizes).contiguous();
+  const auto num_segments = checked_dim_size(index_b, optional_out, dim_size);
 
   auto src_c = src.contiguous();
 
@@ -547,15 +535,7 @@ std::tuple<at::Tensor, at::Tensor> segment_max_coo_kernel(
     }
   } else {
     auto out_sizes = src_c.sizes().vec();
-    if (dim_size.has_value()) {
-      out_sizes[dim] = dim_size.value();
-    } else if (index_b.numel() == 0) {
-      out_sizes[dim] = 0;
-    } else {
-      auto tmp = index_b.select(dim, index_b.size(dim) - 1);
-      tmp = tmp.numel() > 1 ? tmp.max() : tmp;
-      out_sizes[dim] = 1 + *tmp.data_ptr<int64_t>();
-    }
+    out_sizes[dim] = num_segments;
     // Allocate uninitialized; the dispatch below fills with
     // `numeric_limits<scalar_t>::lowest()` before the reduction loop.
     out = at::empty(out_sizes, src_c.options());

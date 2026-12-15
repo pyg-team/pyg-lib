@@ -5,6 +5,8 @@
 #include <ATen/Parallel.h>
 #include <torch/library.h>
 
+#include <type_traits>
+
 namespace pyg {
 namespace ops {
 
@@ -152,8 +154,7 @@ at::Tensor segment_sum_csr_kernel(
 // zero, then divide). If the caller supplies `out=`, we still overwrite —
 // the API surface accepts it for symmetry with sum.
 //
-// `AT_DISPATCH_FLOATING_TYPES_AND2` (not `_ALL_TYPES_AND2`) — mean returns a
-// floating result; integer dispatch would silently truncate the divide.
+// Integer means preserve the source dtype, matching the migrated kernels.
 at::Tensor segment_mean_csr_kernel(
     const at::Tensor& src,
     const at::Tensor& indptr,
@@ -196,7 +197,7 @@ at::Tensor segment_mean_csr_kernel(
     out = at::zeros(out_sizes, src_c.options());
   }
 
-  if (src_c.numel() == 0) {
+  if (src_c.numel() == 0 || out.numel() == 0) {
     return out;
   }
 
@@ -206,10 +207,12 @@ at::Tensor segment_mean_csr_kernel(
   const int64_t N = out.size(dim) * leading;
   const int64_t K = out.numel() / N;
 
-  AT_DISPATCH_FLOATING_TYPES_AND2(
+  AT_DISPATCH_ALL_TYPES_AND2(
       at::ScalarType::Half, at::ScalarType::BFloat16, src_c.scalar_type(),
       "segment_mean_csr_cpu", [&] {
-        using opmath_t = at::opmath_type<scalar_t>;
+        // Keep the sum and row length wide until after the division.
+        using opmath_t = std::conditional_t<std::is_integral_v<scalar_t>,
+                                            int64_t, at::opmath_type<scalar_t>>;
         const auto* src_data = src_c.data_ptr<scalar_t>();
         auto* out_data = out.data_ptr<scalar_t>();
         const auto* indptr_data = indptr_b.data_ptr<int64_t>();
