@@ -1,7 +1,9 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import torch
 from torch import Tensor
+
+WITH_INDUCED = True
 
 NodeType = str
 RelType = str
@@ -67,7 +69,7 @@ def neighbor_sample(
             format :obj:`(colptr, row)`.
         replace: If set to :obj:`True`, will sample with replacement.
         directed: If set to :obj:`False`, will include all edges between all
-            sampled nodes.
+            sampled nodes. Requires :obj:`disjoint=False`.
         disjoint: If set to :obj:`True` , will create disjoint subgraphs for
             every seed node.
         temporal_strategy: The sampling strategy when using temporal sampling
@@ -80,7 +82,9 @@ def neighbor_sample(
         original node indices for all nodes sampled.
         In addition, may return the indices of edges of the original graph.
         Lastly, returns information about the sampled amount of nodes and edges
-        per hop.
+        per hop. For induced subgraphs, each edge counts towards the first
+        hop in which both endpoints are known, including seed-to-seed edges
+        in the first hop. Edges remain in adjacency order.
     """
     return torch.ops.pyg.neighbor_sample(
         rowptr,
@@ -232,7 +236,8 @@ def random_walk(
     walk_length: int,
     p: float = 1.0,
     q: float = 1.0,
-) -> Tensor:
+    return_edge_indices: bool = False,
+) -> Union[Tensor, Tuple[Tensor, Tensor]]:
     r"""Samples random walks of length :obj:`walk_length` from all node
     indices in :obj:`seed` in the graph given by :obj:`(rowptr, col)`, as
     described in the `"node2vec: Scalable Feature Learning for Networks"
@@ -243,15 +248,54 @@ def random_walk(
         col: Target node indices.
         seed: Seed node indices from where random walks start.
         walk_length: The walk length of a random walk.
-        p: Likelihood of immediately revisiting a node in the walk.
+        p: Return parameter. Smaller values favor immediate returns.
         q: Control parameter to interpolate between breadth-first strategy and
             depth-first strategy.
+        return_edge_indices: If set, also return the CSR positions of the
+            traversed edges, using :obj:`-1` for steps at isolated nodes.
 
     Returns:
         A tensor of shape :obj:`[seed.size(0), walk_length + 1]`, holding the
-        nodes indices of each walk for each seed node.
+        node indices of each walk. With :obj:`return_edge_indices=True`,
+        returns a pair of node indices and edge indices, the latter of shape
+        :obj:`[seed.size(0), walk_length]`.
     """
+    if return_edge_indices:
+        return torch.ops.pyg.random_walk_with_edges(
+            rowptr,
+            col,
+            seed,
+            walk_length,
+            p,
+            q,
+        )
     return torch.ops.pyg.random_walk(rowptr, col, seed, walk_length, p, q)
+
+
+def relabel(col: Tensor, idx: Tensor) -> Tuple[Tensor, Tensor]:
+    r"""Maps global indices in :obj:`col` to local node indices on CPU.
+
+    Returns the relabeled columns and the global node IDs, starting with
+    :obj:`idx` followed by new nodes in order of first occurrence.
+    """
+    return torch.ops.pyg.relabel(col, idx)
+
+
+def relabel_one_hop(
+    rowptr: Tensor,
+    col: Tensor,
+    value: Optional[Tensor],
+    idx: Tensor,
+    bipartite: bool = True,
+) -> Tuple[Tensor, Tensor, Optional[Tensor], Tensor]:
+    r"""Selects the CSR rows in :obj:`idx` and relabels their neighbors on CPU.
+
+    Returns the new row pointer, local column indices, optional edge values,
+    and global node IDs starting with :obj:`idx`. Edges retain their original
+    order within each row. If :obj:`bipartite=False`, new nodes receive empty
+    rows in the output.
+    """
+    return torch.ops.pyg.relabel_one_hop(rowptr, col, value, idx, bipartite)
 
 
 def sample_adj(
@@ -364,6 +408,8 @@ __all__ = [
     'hetero_neighbor_sample',
     'subgraph',
     'random_walk',
+    'relabel',
+    'relabel_one_hop',
     'sample_adj',
     'ego_k_hop_sample_adj',
     'hgt_sample',

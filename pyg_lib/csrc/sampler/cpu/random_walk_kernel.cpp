@@ -1,4 +1,5 @@
-#include <ATen/ATen.h>
+#include "../random_walk_kernel.h"
+
 #include <ATen/Parallel.h>
 #include <torch/library.h>
 
@@ -9,52 +10,75 @@ namespace sampler {
 
 namespace {
 
-at::Tensor random_walk_kernel(const at::Tensor& rowptr,
-                              const at::Tensor& col,
-                              const at::Tensor& seed,
-                              int64_t walk_length,
-                              double p,
-                              double q) {
-  TORCH_CHECK(rowptr.is_cpu(), "'rowptr' must be a CPU tensor");
-  TORCH_CHECK(col.is_cpu(), "'col' must be a CPU tensor");
-  TORCH_CHECK(seed.is_cpu(), "'seed' must be a CPU tensor");
-  TORCH_CHECK(p == 1 && q == 1, "Uniform sampling required for now");
+template <bool WithEdges>
+auto random_walk_kernel(const at::Tensor& rowptr,
+                        const at::Tensor& col,
+                        const at::Tensor& seed,
+                        int64_t walk_length,
+                        double p,
+                        double q) {
+  detail::check_random_walk_inputs(rowptr, col, seed, walk_length, p, q);
+  const auto ptr = rowptr.contiguous();
+  const auto idx = col.contiguous();
+  const auto start = seed.contiguous();
+  const auto out = seed.new_empty({seed.numel(), walk_length + 1});
+  at::Tensor edges;
+  if constexpr (WithEdges)
+    edges =
+        at::empty({seed.numel(), walk_length}, seed.options().dtype(at::kLong));
 
-  const auto out = rowptr.new_empty({seed.size(0), walk_length + 1});
-
+  const bool uniform = p == 1 && q == 1;
+  // Use PyTorch's RNG to seed independent Philox streams for biased walks.
+  const auto key =
+      uniform ? 0 : at::empty({}, at::kLong).random_().item<int64_t>();
   AT_DISPATCH_INTEGRAL_TYPES(seed.scalar_type(), "random_walk_kernel", [&] {
-    const auto rowptr_data = rowptr.data_ptr<scalar_t>();
-    const auto col_data = col.data_ptr<scalar_t>();
-    const auto seed_data = seed.data_ptr<scalar_t>();
+    const detail::WalkGraph<scalar_t> graph{ptr.const_data_ptr<scalar_t>(),
+                                            idx.const_data_ptr<scalar_t>(),
+                                            ptr.numel() - 1,
+                                            idx.numel(),
+                                            p,
+                                            q};
+    const auto seed_data = start.const_data_ptr<scalar_t>();
     auto out_data = out.data_ptr<scalar_t>();
-
-    auto grain_size = at::internal::GRAIN_SIZE / walk_length;
-    at::parallel_for(0, seed.size(0), grain_size, [&](int64_t _s, int64_t _e) {
-      pyg::random::RandintEngine<scalar_t> eng;
-      for (auto i = _s; i < _e; ++i) {
-        auto v = seed_data[i];
-        out_data[i * (walk_length + 1) + 0] = v;  // Set seed node.
-
-        for (auto j = 1; j < walk_length + 1; ++j) {
-          auto row_start = rowptr_data[v], row_end = rowptr_data[v + 1];
-          if (row_end - row_start > 0)
-            v = col_data[eng(row_start, row_end)];
-          // For isolated nodes, this will add a fake self-loop.
-          // This does not do any harm when used in within a `node2vec` model.
-          out_data[i * (walk_length + 1) + j] = v;
+    auto edge_data = WithEdges ? edges.data_ptr<int64_t>() : nullptr;
+    const auto grain = at::internal::GRAIN_SIZE / (walk_length + 1);
+    at::parallel_for(0, seed.numel(), grain, [&](int64_t first, int64_t last) {
+      std::optional<pyg::random::RandintEngine<int64_t>> eng;
+      if (uniform)
+        eng.emplace();
+      for (auto i = first; i < last; ++i) {
+        at::Philox4_32 rng(key, i);
+        int64_t v = seed_data[i], prev = -1;
+        out_data[i * (walk_length + 1)] = v;
+        for (int64_t j = 0; j < walk_length; ++j) {
+          int64_t begin, end, e = -1;
+          graph.row(v, begin, end);
+          if (begin < end) {
+            e = uniform ? (*eng)(begin, end)
+                        : graph.sample(begin, end, prev, rng);
+            prev = v;
+            v = graph.col[e];
+          }
+          out_data[i * (walk_length + 1) + j + 1] = v;
+          if constexpr (WithEdges)
+            edge_data[i * walk_length + j] = e;
         }
       }
     });
   });
-
-  return out;
+  if constexpr (WithEdges)
+    return std::make_tuple(out, edges);
+  else
+    return out;
 }
 
 }  // namespace
 
 TORCH_LIBRARY_IMPL(pyg, CPU, m) {
   m.impl(TORCH_SELECTIVE_NAME("pyg::random_walk"),
-         TORCH_FN(random_walk_kernel));
+         TORCH_FN(random_walk_kernel<false>));
+  m.impl(TORCH_SELECTIVE_NAME("pyg::random_walk_with_edges"),
+         TORCH_FN(random_walk_kernel<true>));
 }
 
 }  // namespace sampler
