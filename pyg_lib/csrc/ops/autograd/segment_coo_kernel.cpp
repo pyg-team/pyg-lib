@@ -1,6 +1,6 @@
-#include "../scatter.h"
 #include "../segment_coo.h"
 
+#include <ATen/OpMathType.h>
 #include <torch/autograd.h>
 
 namespace pyg {
@@ -371,8 +371,7 @@ std::tuple<at::Tensor, at::Tensor> segment_max_coo_autograd(
 
 // Autograd Function for `pyg::gather_coo`.
 //
-// COO ops fix the gather axis at `dim = index.dim() - 1`. Forward saves
-// `index` and `src.size(dim)`; backward scatters into a zero gradient buffer.
+// COO ops fix the gather axis at `dim = index.dim() - 1`.
 // Unlike segment reduction, gather also accepts unsorted indices.
 class GatherCOO : public torch::autograd::Function<GatherCOO> {
  public:
@@ -384,13 +383,8 @@ class GatherCOO : public torch::autograd::Function<GatherCOO> {
 
     auto out = gather_coo(src, index, optional_out);
 
-    // Backward needs `index` (where each output position pulled from), the
-    // original `src.sizes()` (to allocate the right-shaped `grad_in`), and
-    // `src.size(dim)` (passed as `dim_size` to `scatter_sum`).
-    const int64_t dim = index.dim() - 1;
     ctx->save_for_backward({index});
     ctx->saved_data["src_shape"] = src.sizes();
-    ctx->saved_data["src_size_dim"] = src.size(dim);
 
     if (optional_out.has_value()) {
       ctx->mark_dirty({optional_out.value()});
@@ -403,16 +397,18 @@ class GatherCOO : public torch::autograd::Function<GatherCOO> {
                                 variable_list grad_outs) {
     const auto grad_out = grad_outs[0];
     const auto saved = ctx->get_saved_variables();
-    const auto index = saved[0];
-    auto src_shape = ctx->saved_data["src_shape"].toIntList().vec();
-    const int64_t src_size_dim = ctx->saved_data["src_size_dim"].toInt();
+    auto index = saved[0];
+    const auto dim = index.dim() - 1;
+    const auto src_shape = ctx->saved_data["src_shape"].toIntList().vec();
 
-    // Allocate the gradient buffer at `src.shape` and use the `out=`
-    // accumulate contract of `scatter_sum` to deposit each `grad_out`
-    // entry at its source position. This is the inverse of forward.
-    auto grad_in = at::zeros(src_shape, grad_out.options());
-    scatter_sum(grad_out, index, index.dim() - 1, /*out=*/grad_in,
-                /*dim_size=*/src_size_dim);
+    // Keep the broadcast index as a view. Accumulate repeated contributions
+    // in float for half and bfloat16, then round once per source element.
+    while (index.dim() < grad_out.dim())
+      index = index.unsqueeze(-1);
+    const auto dtype = at::toOpMathType(grad_out.scalar_type());
+    auto grad_in = at::zeros(src_shape, grad_out.options().dtype(dtype));
+    grad_in.scatter_add_(dim, index.expand_as(grad_out), grad_out.to(dtype));
+    grad_in = grad_in.to(grad_out.scalar_type());
 
     // 3 input slots: (src, index, out). Only `src` is a real differentiable
     // tensor; the rest get undefined-Tensor grads.

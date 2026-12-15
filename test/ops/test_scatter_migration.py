@@ -5,7 +5,7 @@ import torch
 from torch.autograd import gradcheck
 
 import pyg_lib
-from pyg_lib.testing import withCUDA
+from pyg_lib.testing import onlyCUDA, withCUDA
 
 REDUCTIONS = ['sum', 'mean', 'mul', 'min', 'max']
 DTYPES = [
@@ -256,3 +256,48 @@ def test_scatter_invalid_reduce():
     index = torch.tensor([0, 1, 0, 1])
     with pytest.raises(ValueError, match='Unknown reduce'):
         pyg_lib.ops.scatter(src, index, reduce='foo')
+
+
+@withCUDA
+@pytest.mark.parametrize('reduce', ['sum', 'mean', 'min', 'max'])
+def test_segment_coo_unsorted_tail(reduce, device):
+    # The largest index exceeds the size inferred from the row tails.
+    index = torch.tensor([[0, 1, 1, 2], [0, 3, 4, 1]], device=device)
+    src = torch.ones(2, 4, 2, device=device)
+    with pytest.raises(RuntimeError, match='sorted'):
+        pyg_lib.ops.segment_coo(src, index, reduce=reduce)
+
+
+@pytest.mark.parametrize('reduce', ['sum', 'mean', 'min', 'max'])
+@pytest.mark.parametrize('indices', [[0, 2, 1], [-1, 0, 1], [0, 1, 3]])
+def test_segment_coo_validate_before_writing(reduce, indices):
+    src = torch.ones(3)
+    out = torch.tensor([2.0, 0.0, 0.0])
+    before = out.clone()
+    with pytest.raises(RuntimeError, match='index'):
+        pyg_lib.ops.segment_coo(src, torch.tensor(indices), out, reduce=reduce)
+    assert torch.equal(out, before)
+
+
+@onlyCUDA
+@pytest.mark.parametrize('features', [1, 128])
+def test_segment_cuda_large_launch(features):
+    # Each kernel needs more threads than can be resident at once.
+    size = (1 << 21) // features
+    src = torch.ones(size, features, dtype=torch.int32, device='cuda')
+    ptr = torch.arange(size + 1, device='cuda')
+    for reduce in ['sum', 'mean', 'min', 'max']:
+        out = pyg_lib.ops.segment_csr(src, ptr, reduce=reduce)
+        assert torch.equal(out, src)
+    out = pyg_lib.ops.gather_csr(src, ptr, out=torch.zeros_like(src))
+    assert torch.equal(out, src)
+    out = pyg_lib.ops.gather_coo(src, ptr[:-1], out=torch.zeros_like(src))
+    assert torch.equal(out, src)
+
+
+@pytest.mark.parametrize('name', ['scatter', 'segment_coo', 'segment_csr'])
+def test_scripted_reduction(name):
+    src = torch.tensor([2.0, 4.0, 6.0])
+    index = torch.tensor([0, 2, 3] if name == 'segment_csr' else [0, 0, 1])
+    reduce = torch.jit.script(getattr(pyg_lib.ops, name))
+    assert reduce(src, index, reduce='mean').tolist() == [3.0, 6.0]

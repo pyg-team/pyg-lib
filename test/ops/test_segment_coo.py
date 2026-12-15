@@ -1517,3 +1517,14 @@ def test_segment_coo_dispatcher_default_reduce_is_sum(device):
     out = pyg_lib.ops.segment_coo(src, index)
     expected = pyg_lib.ops.segment_sum_coo(src, index)
     torch.testing.assert_close(out, expected)
+
+
+@withCUDA
+@pytest.mark.parametrize('dtype', [torch.half, torch.bfloat16])
+def test_gather_coo_repeated_index_backward(dtype, device):
+    src = torch.ones(2, 3, 4, dtype=dtype, device=device, requires_grad=True)
+    index = torch.tensor([[1, 0]], device=device).repeat(2, 4096)
+    pyg_lib.ops.gather_coo(src, index).sum().backward()
+    expected = torch.zeros_like(src)
+    expected[:, :2] = 4096
+    assert torch.equal(src.grad, expected)

@@ -157,6 +157,46 @@ def test_segment_forward(test, reduce, dtype, device):
 
 
 @withCUDA
+@pytest.mark.parametrize(
+    'dtype',
+    [torch.uint8, torch.int8, torch.int16, torch.int32],
+)
+@pytest.mark.parametrize('shape', [(256,), (256, 2)])
+def test_segment_mean_wide_integer_accumulation(dtype, shape, device):
+    # Both the sum and (for 8-bit inputs) the length exceed the source dtype.
+    src = torch.full(shape, torch.iinfo(dtype).max, dtype=dtype, device=device)
+    indptr = torch.tensor([0, 256], device=device)
+    index = torch.zeros(256, dtype=torch.long, device=device)
+
+    for out in [
+        pyg_lib.ops.segment_mean_csr(src, indptr),
+        pyg_lib.ops.segment_mean_coo(src, index),
+    ]:
+        assert out.dtype == dtype
+        assert torch.equal(out, src[:1])
+
+
+@withCUDA
+@pytest.mark.parametrize('dtype', [torch.int8, torch.int32, torch.long])
+def test_segment_mean_integer_rounding_and_out(dtype, device):
+    src = torch.tensor([-2, -1, 100, 100], dtype=dtype, device=device)
+    indptr = torch.tensor([0, 2, 2, 4], device=device)
+    index = torch.tensor([0, 0, 2, 2], device=device)
+
+    # CSR truncates toward zero and overwrites every row.
+    out = src.new_full((3,), 10)
+    result = pyg_lib.ops.segment_mean_csr(src, indptr, out=out)
+    assert result.data_ptr() == out.data_ptr()
+    assert out.tolist() == [-1, 0, 100]
+
+    # COO rounds down and overwrites only the buckets present in index.
+    out = src.new_full((3,), 10)
+    result = pyg_lib.ops.segment_mean_coo(src, index, out=out)
+    assert result.data_ptr() == out.data_ptr()
+    assert out.tolist() == [-2, 10, 100]
+
+
+@withCUDA
 @pytest.mark.parametrize('test', SEGMENT_TESTS)
 @pytest.mark.parametrize('reduce', REDUCTIONS)
 def test_segment_non_contiguous(test, reduce, device):
