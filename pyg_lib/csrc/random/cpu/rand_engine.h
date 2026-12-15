@@ -45,11 +45,23 @@ class PrefetchedRandint {
     // Multiple levels of range to save prefetched bits.
     if (range < (1 << 16)) {
       needed = 16;
-    } else if (range < (1UL << 32)) {
+    } else if (range < (1ULL << 32)) {
       needed = 32;
     }
 
-    // Consume some bits
+    const uint64_t mask = (needed == 64) ? std::numeric_limits<uint64_t>::max()
+                                         : ((1ULL << needed) - 1);
+    // Reject the last incomplete block of 'range' values to avoid modulo bias.
+    while (true) {
+      const auto bits = take_bits(needed) & mask;
+      const auto value = bits % range;
+      if (bits - value <= mask - (range - 1))
+        return static_cast<T>(value);
+    }
+  }
+
+ private:
+  uint64_t take_bits(unsigned needed) {
     if (bits_ < needed) {
       if (size_ > 0) {
         size_--;
@@ -64,18 +76,13 @@ class PrefetchedRandint {
     uint64_t* prefetch_ptr =
         reinterpret_cast<uint64_t*>(prefetched_randint_.data_ptr<int64_t>());
 
-    // Take the lower bits of current 64-bit number to fit in the range.
-    uint64_t mask = (needed == 64) ? std::numeric_limits<uint64_t>::max()
-                                   : ((1ULL << needed) - 1);
-    uint64_t res = (prefetch_ptr[size_] & mask) % range;
-
-    // Update the state
-    prefetch_ptr[size_] >>= needed;
+    const auto bits = prefetch_ptr[size_];
+    if (needed < 64)
+      prefetch_ptr[size_] >>= needed;
     bits_ -= needed;
-    return (T)res;
+    return bits;
   }
 
- private:
   // Prefetch random bits. In-place random if prefetching size is the same.
   void prefetch(int size, int bits) {
     if (prefetched_randint_.size(0) != size) {

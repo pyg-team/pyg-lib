@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Migrated `spmm`, `non_diag_mask`, `sample_adj`, `ego_k_hop_sample_adj`, `hgt_sample`, `relabel`, and `relabel_one_hop` from `torch-sparse`
+- Added induced subgraphs for homogeneous and heterogeneous neighbor sampling
+- Added biased random walks and optional edge indices on CPU and CUDA
 - Added CPython 3.15 support using the existing stable ABI wheels
 - Added support for integer means in CSR and COO segment reductions
 
@@ -22,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updated METIS to fix a buffer overflow during graph coarsening
 - Fixed segment gradients for source positions outside CSR pointer ranges and retained gather gradients for unsorted COO indices
 
 ### Security

@@ -7,7 +7,6 @@
 #include "pyg_lib/csrc/sampler/cpu/index_tracker.h"
 #include "pyg_lib/csrc/sampler/cpu/mapper.h"
 #include "pyg_lib/csrc/sampler/cpu/neighbor_kernel.h"
-#include "pyg_lib/csrc/sampler/subgraph.h"
 #include "pyg_lib/csrc/utils/cpu/convert.h"
 #include "pyg_lib/csrc/utils/types.h"
 
@@ -143,9 +142,53 @@ class NeighborSampler {
             dst_mapper, generator, out_global_dst_nodes);
   }
 
+  // Revisit the sampled rows in local order, including the last frontier.
+  // Keep every original edge between sampled nodes, even for relations whose
+  // fanout was zero. Sampling with replacement must not duplicate these edges.
+  void induce_edges(const std::vector<scalar_t>& src_nodes,
+                    const std::vector<scalar_t>& dst_nodes,
+                    Mapper<scalar_t, scalar_t>& dst_mapper,
+                    const std::vector<int64_t>& src_counts,
+                    const std::vector<int64_t>& dst_counts) {
+    // Mapper assigns consecutive IDs to unique nodes. Repeated seeds retain
+    // their positions in the output, so resolve each ID to its first position.
+    std::vector<std::pair<size_t, size_t>> dst_info;
+    dst_info.reserve(dst_nodes.size());
+    size_t j = 0;
+    for (size_t hop = 0; hop < dst_counts.size(); ++hop) {
+      for (int64_t n = 0; n < dst_counts[hop]; ++n, ++j) {
+        if (static_cast<size_t>(dst_mapper.map(dst_nodes[j])) ==
+            dst_info.size())
+          dst_info.emplace_back(j, hop);
+      }
+    }
+
+    size_t i = 0;
+    for (size_t hop = 0; hop < src_counts.size(); ++hop) {
+      for (int64_t n = 0; n < src_counts[hop]; ++n, ++i) {
+        const auto v = src_nodes[i];
+        for (auto e = rowptr_[v]; e < rowptr_[v + 1]; ++e) {
+          const auto dst = dst_mapper.map(col_[e]);
+          if (dst == static_cast<scalar_t>(-1))
+            continue;
+          const auto [local_dst, dst_hop] = dst_info[dst];
+          sampled_rows_.push_back(i);
+          sampled_cols_.push_back(local_dst);
+          if constexpr (save_edge_ids)
+            sampled_edge_ids_.push_back(e);
+          // Count the edge when both endpoints are first known. Edges among
+          // seeds belong to the first hop, if there is one.
+          if (!num_sampled_edges_per_hop.empty()) {
+            const auto edge_hop = std::max(hop, dst_hop);
+            ++num_sampled_edges_per_hop[edge_hop == 0 ? 0 : edge_hop - 1];
+          }
+        }
+      }
+    }
+  }
+
   std::tuple<at::Tensor, at::Tensor, c10::optional<at::Tensor>>
   get_sampled_edges(bool csc = false) {
-    TORCH_CHECK(save_edges, "No edges have been stored")
     const auto row = pyg::utils::from_vector(sampled_rows_);
     const auto col = pyg::utils::from_vector(sampled_cols_);
     c10::optional<at::Tensor> edge_id = c10::nullopt;
@@ -351,6 +394,10 @@ sample(const at::Tensor& rowptr,
        const c10::optional<at::Tensor>& edge_weight,
        const bool csc,
        const std::string temporal_strategy) {
+  TORCH_CHECK(directed || !disjoint,
+              "Induced sampling (directed=False) requires disjoint=False");
+  TORCH_CHECK(directed || !distributed,
+              "Distributed sampling requires directed=True");
   TORCH_CHECK(!node_time.has_value() || disjoint,
               "Temporal sampling needs to create disjoint subgraphs");
   TORCH_CHECK(!edge_time.has_value() || disjoint,
@@ -498,13 +545,12 @@ sample(const at::Tensor& rowptr,
     }
 
     out_node_id = pyg::utils::from_vector(sampled_nodes);
-    TORCH_CHECK(directed, "Undirected subgraphs not yet supported");
-    if (directed) {
-      std::tie(out_row, out_col, out_edge_id) = sampler.get_sampled_edges(csc);
-    } else {
-      TORCH_CHECK(!disjoint, "Disjoint subgraphs not yet supported");
+    if constexpr (!directed && !disjoint && !distributed) {
+      sampler.induce_edges(sampled_nodes, sampled_nodes, mapper,
+                           num_sampled_nodes_per_hop,
+                           num_sampled_nodes_per_hop);
     }
-
+    std::tie(out_row, out_col, out_edge_id) = sampler.get_sampled_edges(csc);
     num_sampled_edges_per_hop = sampler.num_sampled_edges_per_hop;
   });
 
@@ -538,6 +584,8 @@ sample(const std::vector<node_type>& node_types,
        const c10::optional<c10::Dict<rel_type, at::Tensor>>& edge_weight_dict,
        const bool csc,
        const std::string temporal_strategy) {
+  TORCH_CHECK(directed || !disjoint,
+              "Induced sampling (directed=False) requires disjoint=False");
   TORCH_CHECK(!node_time_dict.has_value() || disjoint,
               "Node temporal sampling needs to create disjoint subgraphs");
   TORCH_CHECK(!edge_time_dict.has_value() || disjoint,
@@ -547,14 +595,17 @@ sample(const std::vector<node_type>& node_types,
 
   for (const auto& kv : rowptr_dict) {
     const at::Tensor& rowptr = kv.value();
+    TORCH_CHECK(rowptr.is_cpu(), "'rowptr' must be a CPU tensor");
     TORCH_CHECK(rowptr.is_contiguous(), "Non-contiguous 'rowptr'");
   }
   for (const auto& kv : col_dict) {
     const at::Tensor& col = kv.value();
+    TORCH_CHECK(col.is_cpu(), "'col' must be a CPU tensor");
     TORCH_CHECK(col.is_contiguous(), "Non-contiguous 'col'");
   }
   for (const auto& kv : seed_dict) {
     const at::Tensor& seed = kv.value();
+    TORCH_CHECK(seed.is_cpu(), "'seed' must be a CPU tensor");
     TORCH_CHECK(seed.is_contiguous(), "Non-contiguous 'seed'");
   }
   if (node_time_dict.has_value()) {
@@ -594,7 +645,11 @@ sample(const std::vector<node_type>& node_types,
   c10::Dict<node_type, std::vector<int64_t>> num_sampled_nodes_per_hop_dict;
   c10::Dict<rel_type, std::vector<int64_t>> num_sampled_edges_per_hop_dict;
 
-  const auto scalar_type = seed_dict.begin()->value().scalar_type();
+  TORCH_CHECK(!seed_dict.empty() || !rowptr_dict.empty(),
+              "Expected at least one seed or edge type");
+  const auto scalar_type = seed_dict.empty()
+                               ? rowptr_dict.begin()->value().scalar_type()
+                               : seed_dict.begin()->value().scalar_type();
   AT_DISPATCH_INTEGRAL_TYPES(scalar_type, "hetero_sample_kernel", [&] {
     typedef std::pair<scalar_t, scalar_t> pair_scalar_t;
     typedef std::conditional_t<!disjoint, scalar_t, pair_scalar_t> node_t;
@@ -610,12 +665,6 @@ sample(const std::vector<node_type>& node_types,
       const auto num_nodes = rowptr_dict.at(to_rel_type(k)).size(0) - 1;
       num_nodes_dict[!csc ? std::get<0>(k) : std::get<2>(k)] = num_nodes;
     }
-    for (const auto& kv : seed_dict) {
-      const at::Tensor& seed = kv.value();
-      if (num_nodes_dict.count(kv.key()) == 0 && seed.numel() > 0) {
-        num_nodes_dict[kv.key()] = seed.max().data_ptr<scalar_t>()[0] + 1;
-      }
-    }
 
     size_t L = 0;  // num_layers.
     phmap::flat_hash_map<node_type, std::vector<node_t>> sampled_nodes_dict;
@@ -625,6 +674,8 @@ sample(const std::vector<node_type>& node_types,
     std::vector<scalar_t> seed_times;
 
     for (const auto& k : node_types) {
+      // Destination-only types may contain nodes beyond the largest seed.
+      // Leave their sizes unknown so Mapper uses a hash table.
       const auto N = num_nodes_dict.count(k) > 0 ? num_nodes_dict.at(k) : 0;
       sampled_nodes_dict[k];  // Initialize empty vector.
       num_sampled_nodes_per_hop_map.insert({k, std::vector<int64_t>(1, 0)});
@@ -717,7 +768,8 @@ sample(const std::vector<node_type>& node_types,
               for (const auto& k : threads_edge_types[j]) {
                 const auto src = !csc ? std::get<0>(k) : std::get<2>(k);
                 const auto dst = !csc ? std::get<2>(k) : std::get<0>(k);
-                const auto count = num_neighbors_dict.at(to_rel_type(k))[ell];
+                const auto& fanout = num_neighbors_dict.at(to_rel_type(k));
+                const auto count = ell < fanout.size() ? fanout[ell] : 0;
                 auto& src_sampled_nodes = sampled_nodes_dict.at(src);
                 auto& dst_sampled_nodes = parallel
                                               ? dst_sampled_nodes_dict.at(dst)
@@ -819,18 +871,24 @@ sample(const std::vector<node_type>& node_types,
           k, num_sampled_nodes_per_hop_map.at(k));
     }
 
-    TORCH_CHECK(directed, "Undirected heterogeneous graphs not yet supported");
-    if (directed) {
-      for (const auto& k : edge_types) {
-        const auto edges = sampler_dict.at(k).get_sampled_edges(csc);
-        out_row_dict.insert(to_rel_type(k), std::get<0>(edges));
-        out_col_dict.insert(to_rel_type(k), std::get<1>(edges));
-        num_sampled_edges_per_hop_dict.insert(
-            to_rel_type(k), sampler_dict.at(k).num_sampled_edges_per_hop);
-        if (return_edge_id) {
-          out_edge_id_dict.value().insert(to_rel_type(k),
-                                          std::get<2>(edges).value());
-        }
+    for (const auto& k : edge_types) {
+      auto& sampler = sampler_dict.at(k);
+      if constexpr (!directed && !disjoint) {
+        const auto& src = !csc ? std::get<0>(k) : std::get<2>(k);
+        const auto& dst = !csc ? std::get<2>(k) : std::get<0>(k);
+        sampler.induce_edges(sampled_nodes_dict.at(src),
+                             sampled_nodes_dict.at(dst), mapper_dict.at(dst),
+                             num_sampled_nodes_per_hop_map.at(src),
+                             num_sampled_nodes_per_hop_map.at(dst));
+      }
+      const auto edges = sampler.get_sampled_edges(csc);
+      out_row_dict.insert(to_rel_type(k), std::get<0>(edges));
+      out_col_dict.insert(to_rel_type(k), std::get<1>(edges));
+      num_sampled_edges_per_hop_dict.insert(to_rel_type(k),
+                                            sampler.num_sampled_edges_per_hop);
+      if (return_edge_id) {
+        out_edge_id_dict.value().insert(to_rel_type(k),
+                                        std::get<2>(edges).value());
       }
     }
   });

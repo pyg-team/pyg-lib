@@ -1,7 +1,9 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import torch
 from torch import Tensor
+
+WITH_INDUCED = True
 
 NodeType = str
 RelType = str
@@ -67,7 +69,7 @@ def neighbor_sample(
             format :obj:`(colptr, row)`.
         replace: If set to :obj:`True`, will sample with replacement.
         directed: If set to :obj:`False`, will include all edges between all
-            sampled nodes.
+            sampled nodes. Requires :obj:`disjoint=False`.
         disjoint: If set to :obj:`True` , will create disjoint subgraphs for
             every seed node.
         temporal_strategy: The sampling strategy when using temporal sampling
@@ -80,7 +82,9 @@ def neighbor_sample(
         original node indices for all nodes sampled.
         In addition, may return the indices of edges of the original graph.
         Lastly, returns information about the sampled amount of nodes and edges
-        per hop.
+        per hop. For induced subgraphs, each edge counts towards the first
+        hop in which both endpoints are known, including seed-to-seed edges
+        in the first hop. Edges remain in adjacency order.
     """
     return torch.ops.pyg.neighbor_sample(
         rowptr,
@@ -232,7 +236,8 @@ def random_walk(
     walk_length: int,
     p: float = 1.0,
     q: float = 1.0,
-) -> Tensor:
+    return_edge_indices: bool = False,
+) -> Union[Tensor, Tuple[Tensor, Tensor]]:
     r"""Samples random walks of length :obj:`walk_length` from all node
     indices in :obj:`seed` in the graph given by :obj:`(rowptr, col)`, as
     described in the `"node2vec: Scalable Feature Learning for Networks"
@@ -243,15 +248,159 @@ def random_walk(
         col: Target node indices.
         seed: Seed node indices from where random walks start.
         walk_length: The walk length of a random walk.
-        p: Likelihood of immediately revisiting a node in the walk.
+        p: Return parameter. Smaller values favor immediate returns.
         q: Control parameter to interpolate between breadth-first strategy and
             depth-first strategy.
+        return_edge_indices: If set, also return the CSR positions of the
+            traversed edges, using :obj:`-1` for steps at isolated nodes.
 
     Returns:
         A tensor of shape :obj:`[seed.size(0), walk_length + 1]`, holding the
-        nodes indices of each walk for each seed node.
+        node indices of each walk. With :obj:`return_edge_indices=True`,
+        returns a pair of node indices and edge indices, the latter of shape
+        :obj:`[seed.size(0), walk_length]`.
     """
+    if return_edge_indices:
+        return torch.ops.pyg.random_walk_with_edges(
+            rowptr,
+            col,
+            seed,
+            walk_length,
+            p,
+            q,
+        )
     return torch.ops.pyg.random_walk(rowptr, col, seed, walk_length, p, q)
+
+
+def relabel(col: Tensor, idx: Tensor) -> Tuple[Tensor, Tensor]:
+    r"""Maps global indices in :obj:`col` to local node indices on CPU.
+
+    Returns the relabeled columns and the global node IDs, starting with
+    :obj:`idx` followed by new nodes in order of first occurrence.
+    """
+    return torch.ops.pyg.relabel(col, idx)
+
+
+def relabel_one_hop(
+    rowptr: Tensor,
+    col: Tensor,
+    value: Optional[Tensor],
+    idx: Tensor,
+    bipartite: bool = True,
+) -> Tuple[Tensor, Tensor, Optional[Tensor], Tensor]:
+    r"""Selects the CSR rows in :obj:`idx` and relabels their neighbors on CPU.
+
+    Returns the new row pointer, local column indices, optional edge values,
+    and global node IDs starting with :obj:`idx`. Edges retain their original
+    order within each row. If :obj:`bipartite=False`, new nodes receive empty
+    rows in the output.
+    """
+    return torch.ops.pyg.relabel_one_hop(rowptr, col, value, idx, bipartite)
+
+
+def sample_adj(
+    rowptr: Tensor,
+    col: Tensor,
+    idx: Tensor,
+    num_neighbors: int,
+    replace: bool = False,
+) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
+    r"""Samples (at most) :obj:`num_neighbors` neighbors for each node in
+    :obj:`idx` from the graph given by :obj:`(rowptr, col)`.
+
+    Args:
+        rowptr: Compressed source node indices.
+        col: Target node indices.
+        idx: The node indices to sample neighbors for.
+        num_neighbors: The number of neighbors to sample for each node.
+            If set to :obj:`-1`, all neighbors will be included.
+        replace: If set to :obj:`True`, will sample with replacement.
+
+    Returns:
+        The sampled adjacency matrix :obj:`(rowptr, col)` in local indices
+        (with :obj:`idx.numel()` rows), the global node indices :obj:`n_id` of
+        the sampled nodes (starting with :obj:`idx`), and the edge indices
+        :obj:`e_id` of the sampled edges.
+    """
+    return torch.ops.pyg.sample_adj(rowptr, col, idx, num_neighbors, replace)
+
+
+def ego_k_hop_sample_adj(
+    rowptr: Tensor,
+    col: Tensor,
+    idx: Tensor,
+    depth: int,
+    num_neighbors: int,
+    replace: bool = False,
+) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    r"""Samples a :obj:`depth`-hop ego-network around each node in
+    :obj:`idx` from the graph given by :obj:`(rowptr, col)`, as described in
+    the `"Decoupling the Depth and Scope of Graph Neural Networks"
+    <https://arxiv.org/abs/2201.07858>`_ paper.
+    Each ego-network is given by the subgraph induced by its sampled nodes.
+
+    Args:
+        rowptr: Compressed source node indices.
+        col: Target node indices.
+        idx: The root node indices of ego-networks.
+        depth: The number of hops to sample.
+        num_neighbors: The number of neighbors to sample for each node in
+            each hop. If set to :obj:`-1`, all neighbors will be included.
+        replace: If set to :obj:`True`, will sample with replacement.
+
+    Returns:
+        The block-diagonal adjacency matrix :obj:`(rowptr, col)` of all
+        ego-networks in local indices, the global node indices :obj:`n_id`,
+        the edge indices :obj:`e_id`, the node pointer :obj:`ptr` of each
+        ego-network, and the (local) index :obj:`root_n_id` of each root node.
+    """
+    return torch.ops.pyg.ego_k_hop_sample_adj(
+        rowptr,
+        col,
+        idx,
+        depth,
+        num_neighbors,
+        replace,
+    )
+
+
+def hgt_sample(
+    colptr_dict: Dict[RelType, Tensor],
+    row_dict: Dict[RelType, Tensor],
+    input_node_dict: Dict[NodeType, Tensor],
+    num_samples_dict: Dict[NodeType, List[int]],
+    num_hops: int,
+) -> Tuple[
+    Dict[NodeType, Tensor],
+    Dict[RelType, Tensor],
+    Dict[RelType, Tensor],
+    Dict[RelType, Tensor],
+]:
+    r"""Performs heterogeneous mini-batch sampling as described in the
+    `"Heterogeneous Graph Transformer" <https://arxiv.org/abs/2003.01332>`_
+    paper.
+
+    Args:
+        colptr_dict: Compressed target node indices for each relation type
+            (in the form :obj:`"src__rel__dst"`).
+        row_dict: Source node indices for each relation type.
+        input_node_dict: The input node indices for each node type.
+        num_samples_dict: The number of nodes to sample in each hop for each
+            node type.
+        num_hops: The number of hops to sample.
+
+    Returns:
+        The sampled node indices for each node type, and the (local) source
+        node indices, (local) target node indices and edge indices of sampled
+        edges for each relation type.
+    """
+    return torch.ops.pyg.hgt_sample(
+        colptr_dict,
+        row_dict,
+        input_node_dict,
+        num_samples_dict,
+        num_hops,
+    )
 
 
 __all__ = [
@@ -259,4 +408,9 @@ __all__ = [
     'hetero_neighbor_sample',
     'subgraph',
     'random_walk',
+    'relabel',
+    'relabel_one_hop',
+    'sample_adj',
+    'ego_k_hop_sample_adj',
+    'hgt_sample',
 ]
