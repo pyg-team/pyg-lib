@@ -1,5 +1,9 @@
 [
   {
+    "torch-version": "2.16.0",
+    "cuda-version": ["cpu", "cu132", "cu134"]
+  },
+  {
     "torch-version": "2.15.0",
     "cuda-version": ["cpu", "cu132", "cu134"]
   },

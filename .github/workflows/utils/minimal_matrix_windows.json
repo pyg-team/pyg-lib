@@ -1,6 +1,6 @@
 [
   {
-    "torch-version": "2.15.0",
+    "torch-version": "2.16.0",
     "cuda-version": ["cu134"]
   },
   {

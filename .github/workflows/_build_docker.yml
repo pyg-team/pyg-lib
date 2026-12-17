@@ -7,7 +7,7 @@ on:  # yamllint disable-line rule:truthy
       cuda-version:
         description: 'CUDA image tags to build'
         type: choice
-        options: [all, cu130, cu132, cu134]
+        options: [all, cu130, cu132, cu134, cu135]
         default: all
 
 defaults:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda-version: ${{ fromJSON(inputs.cuda-version && inputs.cuda-version != 'all' && format('["{0}"]', inputs.cuda-version) || '["cu130","cu132","cu134"]') }}  # yamllint disable-line
+        cuda-version: ${{ fromJSON(inputs.cuda-version && inputs.cuda-version != 'all' && format('["{0}"]', inputs.cuda-version) || '["cu130","cu132","cu134","cu135"]') }}  # yamllint disable-line
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64
@@ -65,7 +65,7 @@ jobs:
           context: .github/workflows/docker
           platforms: ${{ matrix.platform }}
           build-args: |
-            CUDA_VERSION=${{ fromJSON('{"cu130":"13.0","cu132":"13.2","cu134":"13.4"}')[matrix.cuda-version] }}
+            CUDA_VERSION=${{ fromJSON('{"cu130":"13.0","cu132":"13.2","cu134":"13.4","cu135":"13.5"}')[matrix.cuda-version] }}
             ARCH=${{ matrix.arch }}
             MANYLINUX_VERSION=${{ env.MANYLINUX_VERSION }}
           tags: ghcr.io/pyg-team/pyg-lib/manylinux_2_28_${{ matrix.arch }}:${{ matrix.cuda-version }}-${{ env.MANYLINUX_VERSION }}

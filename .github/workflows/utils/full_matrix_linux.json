@@ -1,5 +1,10 @@
 [
   {
+    "torch-version": "2.16.0",
+    "cuda-version": ["cpu", "cu132", "cu134", "cu135"],
+    "arch": ["x86_64", "aarch64"]
+  },
+  {
     "torch-version": "2.15.0",
     "cuda-version": ["cpu", "cu132", "cu134"],
     "arch": ["x86_64", "aarch64"]
