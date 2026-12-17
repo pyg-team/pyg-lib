@@ -1,6 +1,10 @@
 #!/bin/bash
 
 case ${1} in
+  cu135)
+    CUDA_URL=https://developer.download.nvidia.com/compute/cuda/13.5.0/local_installers
+    CUDA_FILE=cuda_13.5.0_windows_x86_64.exe
+    ;;
   cu134)
     CUDA_URL=https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers
     CUDA_FILE=cuda_13.4.3_windows_x86_64.exe

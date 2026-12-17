@@ -296,6 +296,10 @@ def test_segment_cuda_large_launch(features):
 
 
 @pytest.mark.parametrize('name', ['scatter', 'segment_coo', 'segment_csr'])
+@pytest.mark.skipif(
+    not hasattr(getattr(torch, 'jit', None), 'script'),
+    reason='TorchScript is unavailable',
+)
 def test_scripted_reduction(name):
     src = torch.tensor([2.0, 4.0, 6.0])
     index = torch.tensor([0, 2, 3] if name == 'segment_csr' else [0, 0, 1])

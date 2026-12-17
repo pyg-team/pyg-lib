@@ -4,12 +4,14 @@
 
 #include <string>
 
+#include "pyg_lib/csrc/utils/string.h"
+
 namespace pyg {
 namespace ops {
 
 enum class ReductionType { SUM, MEAN, MUL, DIV, MIN, MAX };
 
-inline ReductionType to_reduction_type(c10::string_view reduce) {
+inline ReductionType to_reduction_type(const reduction_string_t& reduce) {
   if (reduce == "sum" || reduce == "add")
     return ReductionType::SUM;
   if (reduce == "mean")

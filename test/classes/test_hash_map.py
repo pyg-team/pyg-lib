@@ -58,6 +58,10 @@ class Foo(torch.nn.Module):
 
 
 @pytest.mark.skipif(sys.version_info >= (3, 14), reason='Unmaintained')
+@pytest.mark.skipif(
+    not hasattr(getattr(torch, 'jit', None), 'script'),
+    reason='TorchScript is unavailable',
+)
 @withCUDA
 def test_serialization(device, tmp_path):
     key = torch.tensor([0, 10, 30, 20], device=device)

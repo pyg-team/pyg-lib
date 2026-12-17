@@ -92,7 +92,7 @@ std::tuple<at::Tensor, at::Tensor> spmm_kernel(
     const at::Tensor& col,
     const std::optional<at::Tensor>& value,
     const at::Tensor& mat,
-    c10::string_view reduce_str,
+    reduction_string_t reduce_str,
     const std::optional<at::Tensor>& row,
     const std::optional<at::Tensor>& colptr,
     const std::optional<at::Tensor>& csr2csc) {
@@ -165,7 +165,7 @@ at::Tensor spmm_value_backward_kernel(const at::Tensor& row,
                                       const at::Tensor& col,
                                       const at::Tensor& mat,
                                       const at::Tensor& grad,
-                                      c10::string_view reduce_str) {
+                                      reduction_string_t reduce_str) {
   const auto reduce = to_reduction_type(reduce_str);
   TORCH_CHECK(reduce == ReductionType::SUM || reduce == ReductionType::MEAN,
               "spmm_value_backward only supports 'sum' and 'mean' reductions");

@@ -4,8 +4,11 @@
 #include <ATen/OpMathType.h>
 #include "pyg_lib/csrc/macros.h"
 
+#include <string>
 #include <tuple>
 #include <type_traits>
+
+#include "pyg_lib/csrc/utils/string.h"
 
 namespace pyg {
 namespace ops {
@@ -23,7 +26,7 @@ PYG_API std::tuple<at::Tensor, at::Tensor> spmm(
     const at::Tensor& col,
     const std::optional<at::Tensor>& value,
     const at::Tensor& mat,
-    c10::string_view reduce,
+    reduction_string_t reduce,
     const std::optional<at::Tensor>& row,
     const std::optional<at::Tensor>& colptr,
     const std::optional<at::Tensor>& csr2csc);
@@ -35,7 +38,7 @@ PYG_API at::Tensor spmm_value_backward(const at::Tensor& row,
                                        const at::Tensor& col,
                                        const at::Tensor& mat,
                                        const at::Tensor& grad,
-                                       c10::string_view reduce);
+                                       reduction_string_t reduce);
 
 namespace detail {
 
