@@ -28,7 +28,7 @@ class SpMM : public torch::autograd::Function<SpMM> {
                                const at::Tensor& col,
                                const std::optional<at::Tensor>& value,
                                const at::Tensor& mat,
-                               std::string reduce,
+                               reduction_string_t reduce,
                                const std::optional<at::Tensor>& row,
                                const std::optional<at::Tensor>& colptr,
                                const std::optional<at::Tensor>& csr2csc) {
@@ -149,7 +149,7 @@ std::tuple<at::Tensor, at::Tensor> spmm_autograd(
     const at::Tensor& col,
     const std::optional<at::Tensor>& value,
     const at::Tensor& mat,
-    std::string reduce,
+    reduction_string_t reduce,
     const std::optional<at::Tensor>& row,
     const std::optional<at::Tensor>& colptr,
     const std::optional<at::Tensor>& csr2csc) {
