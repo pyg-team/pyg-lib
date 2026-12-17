@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added CUDA 13.5 wheels for PyTorch 2.16 on Linux
+- Added CUDA 13.5 wheels for PyTorch 2.16 on Linux and Windows
 - Added PyTorch 2.16 support ([#754](https://github.com/pyg-team/pyg-lib/pull/754))
 - Migrated `spmm`, `non_diag_mask`, `sample_adj`, `ego_k_hop_sample_adj`, `hgt_sample`, `relabel`, and `relabel_one_hop` from `torch-sparse`
 - Added induced subgraphs for homogeneous and heterogeneous neighbor sampling

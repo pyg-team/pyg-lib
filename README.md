@@ -33,7 +33,7 @@ The following combinations are supported:
 | PyTorch 2.16 | `cpu` | `cu132` | `cu134` | `cu135` |
 | ------------ | ----- | ------- | ------- | ------- |
 | **Linux**    | ✅    | ✅      | ✅      | ✅      |
-| **Windows**  | ✅    | ✅      | ✅      |         |
+| **Windows**  | ✅    | ✅      | ✅      | ✅      |
 | **macOS**    | ✅    |         |         |         |
 
 | PyTorch 2.15 | `cpu` | `cu132` | `cu134` |
