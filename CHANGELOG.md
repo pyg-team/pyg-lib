@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Skip TorchScript-only tests when PyTorch does not provide `torch.jit.script`
+
 ### Deprecated
 
 ### Removed
