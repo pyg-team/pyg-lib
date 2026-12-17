@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Skip TorchScript-only tests when PyTorch does not provide `torch.jit.script`
+- Skip macOS PyTorch 2.14 wheel tests on Python 3.15, where PyTorch crashes during interpreter shutdown ([#756](https://github.com/pyg-team/pyg-lib/pull/756))
 
 ### Deprecated
 
