@@ -18,9 +18,11 @@ if [[ "${TORCH_VERSION}" == "2.13.0" ]]; then
   export CIBW_TEST_SKIP="${CIBW_TEST_SKIP:-} cp315-*"
 fi
 
-# PyTorch 2.14 segfaults during shutdown on macOS arm64 with Python 3.15,
-# including in a standalone `import torch` process. Keep testing the wheel on
-# Python 3.11-3.14 while avoiding this upstream interpreter teardown crash.
+# PyTorch 2.14's macOS arm64 cp315 wheel was built against CPython 3.15.0b3.
+# CPython changed the PyThreadState layout in 3.15.0b4. Since then, calling
+# backward() with this wheel corrupts the autograd worker's thread state
+# and causes a segfault at shutdown, even without pyg-lib.
+# See https://github.com/python/cpython/pull/151614
 if [[ "${TORCH_VERSION}" == "2.14.0" ]]; then
   export CIBW_TEST_SKIP="${CIBW_TEST_SKIP:-} cp315-*"
 fi
