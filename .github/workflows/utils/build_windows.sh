@@ -23,8 +23,8 @@ else
   export CIBW_BEFORE_TEST="pip install pytest && pip install torch==${TORCH_VERSION} --index-url https://download.pytorch.org/whl/${CUDA_VERSION}"
 fi
 
-# PyTorch 2.13 only publishes CPython 3.15 wheels for Linux.
-if [[ "${TORCH_VERSION}" == "2.13.0" ]]; then
+# PyTorch 2.11 through 2.13 publish Windows wheels through CPython 3.14.
+if [[ "${TORCH_VERSION}" == 2.1[123].* ]]; then
   export CIBW_TEST_SKIP="${CIBW_TEST_SKIP:-} cp315-*"
 fi
 

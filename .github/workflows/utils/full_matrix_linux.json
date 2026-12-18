@@ -18,5 +18,15 @@
     "torch-version": "2.13.0",
     "cuda-version": ["cpu", "cu130", "cu132"],
     "arch": ["x86_64", "aarch64"]
+  },
+  {
+    "torch-version": "2.12.0",
+    "cuda-version": ["cpu", "cu130", "cu132"],
+    "arch": ["x86_64", "aarch64"]
+  },
+  {
+    "torch-version": "2.11.0",
+    "cuda-version": ["cpu", "cu130"],
+    "arch": ["x86_64", "aarch64"]
   }
 ]
