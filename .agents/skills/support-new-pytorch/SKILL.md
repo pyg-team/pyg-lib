@@ -320,7 +320,7 @@ that change's changelog entry and platform/full-CI labels; do not add
 
 ## Stage 5: Drop an old PyTorch version
 
-Examples include PR #681, #628, and #557. Follow the four-version window in
+Examples include PR #681, #628, and #557. Follow the six-version window in
 [release-pyg-lib](../release-pyg-lib/SKILL.md#start-the-next-development-cycle)
 for post-release rotation. For a standalone removal, follow the maintainer's
 requested version.

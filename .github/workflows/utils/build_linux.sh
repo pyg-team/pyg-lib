@@ -34,6 +34,11 @@ else
   export CIBW_BEFORE_TEST="pip install pytest MarkupSafe && pip install torch==${TORCH_VERSION} --index-url https://download.pytorch.org/whl/${CUDA_VERSION}"
 fi
 
+# PyTorch 2.11 and 2.12 publish wheels through CPython 3.14.
+if [[ "${TORCH_VERSION}" == 2.1[12].* ]]; then
+  export CIBW_TEST_SKIP="${CIBW_TEST_SKIP:-} cp315-*"
+fi
+
 if [[ "${CUDA_VERSION}" == "cu"* ]]; then
   # Use CUDA-pre-installed image
   MANYLINUX_VERSION=$(cat .github/workflows/docker/manylinux-version)

@@ -13,9 +13,9 @@
 
 We provide pre-built Python wheels for all major OS/PyTorch/CUDA
 combinations, see [here](https://data.pyg.org/whl). Each wheel uses CPython's
-stable ABI and supports CPython 3.11 through 3.15. On macOS and Windows,
-CPython 3.15 requires PyTorch 2.14 or newer. CI checks every repaired wheel
-with `abi3audit --strict` and tests it on each supported CPython version.
+stable ABI. CI checks every repaired wheel with `abi3audit --strict` and
+tests it on CPython 3.11 through 3.14. CI also tests CPython 3.15 with PyTorch
+2.13 or newer on Linux, 2.14 or newer on Windows, and 2.15 or newer on macOS.
 
 To install the wheels, simply run
 
@@ -25,7 +25,7 @@ pip install pyg-lib -f https://data.pyg.org/whl/torch-${TORCH}+${CUDA}.html
 
 where
 
-- `${TORCH}` should be replaced by either `2.13.0`, `2.14.0`, `2.15.0`, or `2.16.0`
+- `${TORCH}` should be replaced by `2.11.0`, `2.12.0`, `2.13.0`, `2.14.0`, `2.15.0`, or `2.16.0`
 - `${CUDA}` should be replaced by either `cpu`, `cu130`, `cu132`, `cu134`, or `cu135`
 
 The following combinations are supported:
@@ -54,9 +54,22 @@ The following combinations are supported:
 | **Windows**  | ✅    | ✅      | ✅      |
 | **macOS**    | ✅    |         |         |
 
+| PyTorch 2.12 | `cpu` | `cu130` | `cu132` |
+| ------------ | ----- | ------- | ------- |
+| **Linux**    | ✅    | ✅      | ✅      |
+| **Windows**  | ✅    | ✅      | ✅      |
+| **macOS**    | ✅    |         |         |
+
+| PyTorch 2.11 | `cpu` | `cu130` |
+| ------------ | ----- | ------- |
+| **Linux**    | ✅    | ✅      |
+| **Windows**  | ✅    | ✅      |
+| **macOS**    | ✅    |         |
+
 ### From nightly
 
-Nightly wheels are provided for Linux and support CPython 3.11 through 3.15:
+Nightly wheels are provided for Linux and follow the same CPython compatibility
+as the release wheels:
 
 ```
 pip install pyg-lib -f https://data.pyg.org/whl/nightly/torch-${TORCH}+${CUDA}.html
