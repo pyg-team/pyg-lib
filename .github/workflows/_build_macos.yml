@@ -26,6 +26,8 @@ jobs:
     runs-on: macos-15
     strategy:
       fail-fast: false
+      # Limit queue pressure on GitHub-hosted macOS arm64 runners.
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(inputs.test-matrix) }}
 
