@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed sampling bias in `hetero_neighbor_sample` when processing multiple edge types in parallel on CPU ([#749](https://github.com/pyg-team/pyg-lib/issues/749))
 - Updated METIS to fix a buffer overflow during graph coarsening
 - Fixed illegal instruction crashes in METIS on Linux CPUs without AVX-512 support
 - Fixed segment gradients for source positions outside CSR pointer ranges and retained gather gradients for unsorted COO indices

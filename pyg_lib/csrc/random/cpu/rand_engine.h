@@ -2,6 +2,7 @@
 
 #include <ATen/ATen.h>
 #include <limits.h>
+#include <utility>
 
 #include "pyg_lib/csrc/config.h"
 #if WITH_MKL_BLAS()
@@ -27,7 +28,12 @@ class PrefetchedRandint {
  public:
   PrefetchedRandint()
       : PrefetchedRandint(RAND_PREFETCH_SIZE, RAND_PREFETCH_BITS) {}
-  PrefetchedRandint(int size, int bits) { prefetch(size, bits); }
+  PrefetchedRandint(int size,
+                    int bits,
+                    c10::optional<at::Generator> generator = c10::nullopt)
+      : generator_(std::move(generator)) {
+    prefetch(size, bits);
+  }
 
   /**
    * Generate next random number in a range uniformly
@@ -88,16 +94,18 @@ class PrefetchedRandint {
     if (prefetched_randint_.size(0) != size) {
       prefetched_randint_ =
           at::randint(std::numeric_limits<int64_t>::min(),
-                      std::numeric_limits<int64_t>::max(), {size},
+                      std::numeric_limits<int64_t>::max(), {size}, generator_,
                       at::TensorOptions().dtype(at::kLong));
     } else {
       prefetched_randint_.random_(std::numeric_limits<int64_t>::min(),
-                                  std::numeric_limits<int64_t>::max());
+                                  std::numeric_limits<int64_t>::max(),
+                                  generator_);
     }
     size_ = size - 1;
     bits_ = bits;
   }
 
+  c10::optional<at::Generator> generator_;
   at::Tensor prefetched_randint_;
   int size_;
   int bits_;
@@ -110,7 +118,11 @@ class PrefetchedRandint {
 template <typename T>
 class RandintEngine {
  public:
-  RandintEngine() {
+  RandintEngine() : RandintEngine(c10::nullopt) {}
+  explicit RandintEngine(c10::optional<at::Generator> generator)
+      : prefetched_(RAND_PREFETCH_SIZE,
+                    RAND_PREFETCH_BITS,
+                    std::move(generator)) {
 #if WITH_MKL_BLAS()
     vslNewStream(&stream_, VSL_BRNG_MT19937, 1);
 #endif

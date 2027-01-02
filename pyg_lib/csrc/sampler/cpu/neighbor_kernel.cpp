@@ -1,4 +1,5 @@
 #include <ATen/ATen.h>
+#include <ATen/CPUGeneratorImpl.h>
 #include <ATen/Parallel.h>
 #include <parallel_hashmap/phmap.h>
 #include <torch/library.h>
@@ -561,6 +562,13 @@ sample(const at::Tensor& rowptr,
 
 // Heterogeneous neighbor sampling /////////////////////////////////////////////
 
+// Keep the frequently updated counters of adjacent groups on separate cache
+// lines, including on CPUs with 128-byte lines.
+template <typename scalar_t>
+struct alignas(128) GroupRandintEngine : pyg::random::RandintEngine<scalar_t> {
+  using pyg::random::RandintEngine<scalar_t>::RandintEngine;
+};
+
 template <bool replace,
           bool directed,
           bool disjoint,
@@ -658,8 +666,6 @@ sample(const std::vector<node_type>& node_types,
                             return_edge_id, distributed>
         NeighborSamplerImpl;
 
-    pyg::random::RandintEngine<scalar_t> generator;
-
     phmap::flat_hash_map<node_type, size_t> num_nodes_dict;
     for (const auto& k : edge_types) {
       const auto num_nodes = rowptr_dict.at(to_rel_type(k)).size(0) - 1;
@@ -715,6 +721,20 @@ sample(const std::vector<node_type>& node_types,
       threads_edge_types.push_back({edge_types});
     }
 
+    // Each group owns its mutable buffer across all hops. Seed private CPU
+    // generators in group order so refills also ignore worker scheduling.
+    const auto num_groups = threads_edge_types.size();
+    std::vector<GroupRandintEngine<scalar_t>> generators;
+    generators.reserve(num_groups);
+    if (num_groups == 1) {
+      generators.emplace_back();  // Preserve the serial RNG sequence.
+    } else {
+      const auto seed = at::empty({}, at::kLong).random_().item<int64_t>();
+      for (size_t j = 0; j < num_groups; ++j)
+        generators.emplace_back(
+            at::make_generator<at::CPUGeneratorImpl>(seed + j));
+    }
+
     scalar_t batch_idx = 0;
     for (const auto& kv : seed_dict) {
       const at::Tensor& seed = kv.value();
@@ -765,6 +785,7 @@ sample(const std::vector<node_type>& node_types,
       at::parallel_for(
           0, threads_edge_types.size(), 1, [&](size_t _s, size_t _e) {
             for (auto j = _s; j < _e; ++j) {
+              auto& generator = generators[j];
               for (const auto& k : threads_edge_types[j]) {
                 const auto src = !csc ? std::get<0>(k) : std::get<2>(k);
                 const auto dst = !csc ? std::get<2>(k) : std::get<0>(k);
